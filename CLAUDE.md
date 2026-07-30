@@ -4,7 +4,30 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-**Rib vs Bit** — a 1v1 browser Frogger game built with [Phaser 3.60.0](https://phaser.io/) and Vite. Two frog characters (Rib = red side, Bit = blue side) race across a shared board of river and road lanes to capture lily pads and score points. First to 3 wins.
+**Rib vs Bit: Super Turbo** — the next edition of Rib vs Bit, a 1v1 browser Frogger game built with [Phaser 3.60.0](https://phaser.io/) and Vite. Two frog characters race across a shared board of river and road lanes to capture lily pads and score points.
+
+This repo is a **fork of the original Rib vs Bit** (`github.com/ClanNorris/rib-vs-bit`), cloned with full git history at the point where the board-redesign session (July 8, 2026) shipped. It is a separate repo, separate Netlify site, and separate Railway service — the original stays live and untouched. Super Turbo is free to diverge; there is no requirement to keep the two codebases in sync going forward.
+
+> **Everything below this line was inherited from the original repo's CLAUDE.md at fork time.** It describes the state of the code as of the fork. Sections marked ⚠️ are expected to go stale as Super Turbo's scope lands — update them when the corresponding work happens, don't trust them blindly once that work starts.
+
+## What's Changing in Super Turbo
+
+Scope as defined at kickoff (July 29, 2026):
+
+- **16-bit visual overhaul** — art direction moves toward a 16-bit look. ⚠️ Likely means a shift from procedural `Graphics`-drawn shapes to real sprite sheets/texture atlases — see "Open architectural decisions" below. This is the single biggest structural change in this edition.
+- **16-bit audio overhaul** — sound moves toward a 16-bit chiptune character. ⚠️ Likely means a shift from synthesized Web Audio tones to real audio files — see "Open architectural decisions" below.
+- **Selectable character skins** — new characters, cosmetic only, picked at a pre-match character-select screen. Doesn't change gameplay/hitboxes, just presentation.
+- **New hazard types** — additional Frogger-style hazards beyond the current log/shortLog/turtle/car/sportsCar/truck/cyberTruck set. Should follow the existing hitbox-rectangle + decorative-Container pattern (see "Entities" below) unless the sprite-sheet pivot changes that pattern.
+- **Best of N match format** — select a match length (best of 3 / 5 / etc.) instead of the current single-round-to-3 structure. Needs a match-level win counter layered on top of the existing round-level scoring in `roundGate`/`scoring.js`.
+- **Win count tracking** — persistent tally across a Best-of series, displayed in HUD.
+- Additional scope TBD — Eric's own phrasing at kickoff was "anything else that I can think of," so treat this list as a floor, not a ceiling.
+
+## Open architectural decisions
+
+These two need answers before the corresponding Code sessions start. Both are bigger than they sound because the current engine was deliberately built *without* asset files of either kind.
+
+1. **Graphics pipeline.** Current game has zero sprite sheets — frogs, hazards, and lily pads are all `Graphics`/`Container`-built shapes (see "Entities" below). Going 16-bit almost certainly means introducing a real texture atlas and sprite-based rendering for at least the character (to support skins) and possibly hazards. Decide: full sprite conversion, or procedural shapes redrawn in a 16-bit palette/style. This determines whether "Entities" below is still accurate once work starts.
+2. **Audio pipeline.** Current game has zero audio files — everything is synthesized in code via Phaser's own `AudioContext` (see "Known audio quirk" below). Real 16-bit chiptune audio means loading actual files through Phaser's sound manager, a different system than what's there today. Decide: real audio files, or synthesized tones re-tuned to sound more chiptune-like. This determines whether the audio section below is still accurate once work starts.
 
 ## Commands
 
@@ -16,11 +39,11 @@ npm run preview   # serve the production build locally
 
 No test runner is configured (`npm test` exits with error).
 
-## Architecture
+## Architecture (inherited from Rib vs Bit at fork time)
 
 ### Entry point and single scene
 
-`src/main.js` bootstraps Phaser with one scene: `MainScene`. Canvas is 720×720 (desktop) or 720×1031 (mobile), now **derived** from the shared grid dims: `main.js` imports `GAME_WIDTH`/`GAME_HEIGHT` (`COLS`/`ROWS * TILE_SIZE`, from `src/config/constants.js` ← `gameData.json`) and computes `height = isMobile() ? GAME_HEIGHT + MOBILE_UI_PX : GAME_HEIGHT` where `MOBILE_UI_PX = 311` (the fixed touch-UI strip). A future grid resize now cascades to the canvas automatically — no separate literals to keep in sync. Everything lives in `MainScene` — there is no scene switching, only `scene.restart()` for rematches.
+`src/main.js` bootstraps Phaser with one scene: `MainScene`. Canvas is 720×720 (desktop) or 720×1031 (mobile) — `GAME_WIDTH`/`GAME_HEIGHT` are derived (`COLS`/`ROWS * TILE_SIZE`) in `src/config/constants.js`, but the canvas dimensions in `main.js` are separate literals and do **not** auto-update if `ROWS`/`COLS` change again; confirm they still match after any future grid resize. Everything lives in `MainScene` — there is no scene switching, only `scene.restart()` for rematches. ⚠️ A character-select screen for skins and a Best-of-N selector will likely need their own scene(s) or an overlay/menu system — this "one scene" model may not survive Super Turbo unchanged.
 
 ### Board layout (`src/config/constants.js`)
 
@@ -37,27 +60,14 @@ A 15×15 tile grid (48px tiles). Rows are named constants in `ROW`:
 | 13 | BOTTOM_PADS (Rib's scoring pads) |
 | 14 | HUD row |
 
-The safe zone is two rows (`SAFE_1: 6`, `SAFE_2: 7`). The old `ROW.SAFE` alias (a leftover single-row `= 6`) was removed in P6 after confirming zero consumers.
+`ROW.SAFE` (aliased to 6) is dead code left over from before the safe zone was widened to two rows — zero consumers, safe to delete whenever, not urgent.
 
 ### Config files (`src/config/`)
 
-- **`constants.js`** — tile size, grid dimensions, ROW map (re-exports from `shared/gameData.json`; `GAME_WIDTH`/`GAME_HEIGHT` derived here)
-- **`gameTuning.js`** — all gameplay numbers (speeds, cooldowns, scoring thresholds, FX params). The **shared** values (board arrays, lane speed variance, move/tongue cooldowns, respawn-invuln, go-hazard grace, win score, score-pause, tongue range, platform support) read from `shared/gameData.json`; the rest (camera/zoom/fx/carry/lane-randomization + presentation feel) are client-only literals. Edit *feel* here, edit *shared data* in the JSON (see below).
-- **`lanes.js`** — lane movement/materialization logic + `createMatchLanePlan()` (called once per match). The lane **definitions** (`RIVER_LANE_DEFS`/`ROAD_LANE_DEFS`) now come from `shared/gameData.json`; only the algorithm lives here.
-- **`theme.js`** — all colors/hex values for board, objects, and text.
-
-### Single source of game data — `server/shared/gameData.json`
-
-Grid (`tileSize`/`cols`/`rows`), the `ROW` map, board arrays, **lane defs** (rows/dirs/speeds/types/lengths/altType/altChance/spawn templates), **speed-variance bounds**, and the shared timing/geometry constants live in exactly one file: **`server/shared/gameData.json`**. Both sides re-export from it under their historical names/shapes, so no consumer file changed:
-
-- **Server** (`server/constants.js`, CommonJS) — `require('./shared/gameData.json')`.
-- **Client** (`src/config/constants.js`, `gameTuning.js`, `lanes.js`, ESM) — Vite JSON import via `../../server/shared/gameData.json`.
-
-**Rule: lane/tuning *data* edits happen in `gameData.json` and only there.** A balance change (or a Super-Turbo-style fork) touches one file, not three. `test/parity.test.js` guards this — it asserts both sides resolve to the JSON and that all four config files still reference it (catches a re-inlined literal copy).
-
-**Why the JSON lives under `server/` (not a repo-root `shared/`):** Railway's deploy root is set to `server/`, so anything outside `server/` is excluded from the backend deploy and `require('../shared/…')` would crash in production. Homing it at `server/shared/` keeps the server `require` in-context; the client (Netlify base = repo root; Vitest = repo root) reaches into `server/shared/` fine.
-
-**Deliberately NOT moved** (would exceed the four-config-file blast radius, and all are low-churn): `PLAYER_STATES` (server `constants.js` ↔ client `playerLifecycle.js` — a stable enum), and the server-only derived `PLAYER_BODY_RADIUS` / `WRAP_PADDING` (magic-multiplier approximations of `TILE_SIZE`, whose informal "copies" are literals in non-config files `frogFactory.js` / `laneSystem.js`). The mirrored simulation **logic** (`_applyPlatformCarry` vs `platformSupport.js`, etc.) also stays duplicated by design — only *data* is single-sourced, not logic.
+- **`constants.js`** — tile size, grid dimensions, ROW map
+- **`gameTuning.js`** — all gameplay numbers (speeds, cooldowns, scoring thresholds, FX params). Edit this to tune balance.
+- **`lanes.js`** — lane definitions (river: log/shortLog/turtle; road: car/sportsCar/truck/cyberTruck) with spawn templates and speed variance logic. `createMatchLanePlan()` is called once per match. ⚠️ New hazard types get added here.
+- **`theme.js`** — all colors/hex values for board, objects, and text. ⚠️ First file to touch for the 16-bit palette shift.
 
 ### Systems pattern
 
@@ -67,53 +77,50 @@ Key systems:
 
 | System | File | Role |
 |--------|------|------|
-| `roundGate` | `systems/roundGate.js` | Phase state machine: `menu → countdown → live → scorePause → gameOver`. Controls which subsystems are active each frame. |
-| `laneSystem` | `systems/laneSystem.js` | Moves platforms and vehicles each frame; handles wrap-around and turtle bob animation. Also drives the generic host/offsetX sync for every hazard decoration (logs, cars, trucks, etc.) — turtle was the original template, all other hazard types now follow the same sync mechanism. |
+| `roundGate` | `systems/roundGate.js` | Phase state machine: `menu → countdown → live → scorePause → gameOver`. Controls which subsystems are active each frame. ⚠️ Best-of-N needs a match-level phase layered above this. |
+| `laneSystem` | `systems/laneSystem.js` | Moves platforms and vehicles each frame; handles wrap-around and turtle bob animation. Also drives the generic host/offsetX sync for every hazard decoration (logs, cars, trucks, etc.) — turtle was the original template, all other hazard types now follow the same sync mechanism. New hazards should follow this same pattern. |
 | `platformSupport` | `systems/platformSupport.js` | Determines if a player is standing on a platform (river only). |
 | `collision` | `systems/collision.js` | Checks traffic hits (road) and water falls (river). Calls `playerDeath` on hit. |
 | `movement` | `systems/movement.js` | Tile-based player moves + platform carry drift. |
 | `abilities` | `systems/abilities.js` | Tongue attack — pulls a hit opponent 1 tile toward the attacker (range up to 3 tiles). `applyTongueHit` handles the networked hit reaction (pop/tint + 150ms pull tween). |
-| `actionEffects` | `systems/actionEffects.js` | Tongue *visuals*. Owns the depth-10 tongue line (`drawTongue`) and the depth-20 mouth-flick (`playTongueAnimation`). Exposes `update()` (called every frame from `MainScene.update()`) which drift-tracks both visuals to the live frog position. See "Tongue attack visuals" below. |
-| `scoring` | `systems/scoring.js` | Detects lily pad captures, fires `onScore`/`onRegularPoint`/`onWin`. |
+| `actionEffects` | `systems/actionEffects.js` | Tongue *visuals*. Owns the depth-10 tongue line (`drawTongue`) and the depth-20 mouth-flick (`playTongueAnimation`). Exposes `update()` (called every frame from `MainScene.update()`) which drift-tracks both visuals to the live frog position. |
+| `scoring` | `systems/scoring.js` | Detects lily pad captures, fires `onScore`/`onRegularPoint`/`onWin`. ⚠️ Needs a match-win-count layer for Best-of-N. |
 | `roundFlow` | `systems/roundFlow.js` | Orchestrates the pause-zoom-banner sequence after a point. |
 | `playerState` / `playerDeath` / `playerLifecycle` | `systems/player*.js` | State machine (ALIVE → DYING → RESPAWNING → INVULNERABLE → ALIVE) + respawn logic. |
-| `audio` | `systems/audio.js` | Web Audio API tones synthesized in code (no audio files). Uses Phaser's own `scene.sys.game.sound.context` (via `getCtx()`), which survives `scene.restart()`. Never create a separate `AudioContext` — see the mobile-unlock note below. |
+| `audio` | `systems/audio.js` | Web Audio API tones synthesized in code (no audio files). Uses Phaser's own `scene.sys.game.sound.context` (via `getCtx()`), which survives `scene.restart()`. Never create a separate `AudioContext` — see the mobile-unlock note below. ⚠️ Pending audio-pipeline decision above. |
 | `announcer` | `systems/announcer.js` | Score banners and center-screen callouts. |
-| `hud` | `systems/hud.js` | Score display, messages in the HUD row. |
-| `touchControls` | `systems/touchControls.js` | On-screen D-pad on mobile. Injected at the first `GO!`; not present during the first countdown. **Note:** it is NOT torn down on round reset — it persists visibly (but inert, inputs gated) through the inter-round countdown until the next `GO!` re-enables input. This lingering-inert-D-pad behavior is a known minor cosmetic issue, consciously not fixed (see canceled task `86baqav3v`). |
+| `hud` | `systems/hud.js` | Score display, messages in the HUD row. ⚠️ Needs match win-count display for Best-of-N. |
+| `touchControls` | `systems/touchControls.js` | On-screen D-pad on mobile. Injected at the first `GO!`; not present during the first countdown. Not torn down on round reset — persists visibly (but inert, inputs gated) through the inter-round countdown. Known minor cosmetic issue, consciously not fixed upstream. |
 | `debugOverlay` | `systems/debugOverlay.js` | Toggle with F3 — shows lane plan, player state, phase info. |
 
 ### Entities
 
-- `src/entities/frogFactory.js` — `createPlayer()` builds a Phaser Container with circles/rectangles (no sprite sheets). Returns a plain object with `{ sprite, body, shadow, col, row, state, controls, ... }`. Also exposes `setBuffGlow(on)` — the fly-eat 2x-speed buff visual (a rainbow "invincibility-star" hue cycle on the body fill; idempotent, driven each frame off the mirrored `speedBuffUntil` timer).
-- `src/entities/platformFactory.js` — `createLilyPad()`, `createFly()`, `createTurtleDecoration()`, `createBushCluster()`, `createLogDecoration()`, `createCarDecoration()`, `createSportsCarDecoration()`, `createTruckDecoration()`, `createCyberTruckDecoration()`. `createFly()` is a freestanding collectible (small body + fluttering wings) at **depth 6** — above the frogs (depth 5) so a fly renders *over* a frog it overlaps. All hazard decoration factories (log/shortLog/car/sportsCar/truck/cyberTruck) follow the turtle-decoration pattern: an invisible hitbox rectangle (physics/collision unchanged) plus a separate decorative Container synced by `laneSystem.js`. Lily pads are built via `scene.add.graphics()`-based notched shapes rather than `scene.add.ellipse()` — deliberately, to avoid the Polygon origin bug below.
+- `src/entities/frogFactory.js` — `createPlayer()` builds a Phaser Container with circles/rectangles (no sprite sheets). Returns a plain object with `{ sprite, body, shadow, col, row, state, controls, ... }`. ⚠️ First file to touch for sprite-based character skins, pending the graphics-pipeline decision.
+- `src/entities/platformFactory.js` — `createLilyPad()`, `createTurtleDecoration()`, `createBushCluster()`, `createLogDecoration()`, `createCarDecoration()`, `createSportsCarDecoration()`, `createTruckDecoration()`, `createCyberTruckDecoration()`. All hazard decoration factories follow the turtle-decoration pattern: an invisible hitbox rectangle (physics/collision unchanged) plus a separate decorative Container synced by `laneSystem.js`. Lily pads are built via `scene.add.graphics()`-based notched shapes rather than `scene.add.ellipse()` — deliberately, to avoid the Polygon origin bug below.
 - `src/builders/worldBuilder.js` — `buildWorld()` draws the board background and populates `platforms`, `vehicles`, `platformDecorations`, `bluePads`, `redPads` arrays. Called once per round start.
 
-**Gotcha:** `Phaser.GameObjects.Polygon`'s default origin does not correctly center point sets defined symmetrically around `(0,0)` — `GetAABB` tracks the true `minX`/`minY`, but `updateDisplayOrigin()` only uses `width`/`height`, discarding where the box starts, so the rendered shape lands offset by `-0.5*width, -0.5*height`. This affects `sportsCar`/`cyberTruck` (both use `scene.add.polygon`). Plain `rectangle`/`circle` objects don't have this quirk. Any future polygon-based decoration must define points in `0..width, 0..height` space, not `-half..+half`.
+**Gotcha:** `Phaser.GameObjects.Polygon`'s default origin does not correctly center point sets defined symmetrically around `(0,0)` — `GetAABB` tracks the true `minX`/`minY`, but `updateDisplayOrigin()` only uses `width`/`height`, discarding where the box starts, so the rendered shape lands offset by `-0.5*width, -0.5*height`. This affects `sportsCar`/`cyberTruck` (both use `scene.add.polygon`). Plain `rectangle`/`circle` objects don't have this quirk. Any future polygon-based decoration (including new hazards) must define points in `0..width, 0..height` space, not `-half..+half`. **This bug is still real even if the graphics pipeline moves to sprites for characters** — anything still built with `add.polygon` will hit it.
 
 ### Tongue attack visuals
 
-The tongue attack has **three distinct visuals** — keep them separate when debugging (conflating them caused significant confusion):
+The tongue attack has **three distinct visuals** — keep them separate when debugging (conflating them caused significant confusion upstream):
 
-1. **Tongue line** — `drawTongue` in `actionEffects.js`, `tongueGfxRed`/`tongueGfxBlue` graphics at **depth 10**. The primary reach/length indicator (line + tip/pulse circles at the endpoint).
-2. **Mouth-flick** — `playTongueAnimation` in `actionEffects.js`, `mouthGfx` (teeth) + accent `tongueRect` at **depth ~19-20**. A short 250ms shoot-out/retract. `TONGUE_LENGTH` is a **20px accent** — deliberately short so the depth-10 line carries all reach/length information. (It was previously a full 144px/3-tile rect that rendered over the line and masked truncation.)
-3. **Hit reaction** — `applyTongueHit` in `abilities.js`: defender pop/tint + 150ms pull tween. Not a tongue visual per se.
+1. **Tongue line** — `drawTongue` in `actionEffects.js`, `tongueGfxRed`/`tongueGfxBlue` graphics at **depth 10**. The primary reach/length indicator.
+2. **Mouth-flick** — `playTongueAnimation` in `actionEffects.js`, `mouthGfx` (teeth) + accent `tongueRect` at **depth ~19-20**. A short 250ms shoot-out/retract. `TONGUE_LENGTH` is a **20px accent** — deliberately short so the depth-10 line carries all reach/length information.
+3. **Hit reaction** — `applyTongueHit` in `abilities.js`: defender pop/tint + 150ms pull tween.
 
-**Drift-tracking:** both the line and the mouth follow the frog during platform drift, via `actionEffects.update()` (called each frame from `MainScene.update()`):
-- The line uses per-color `activeTongues` state; `renderTongueLine` re-samples `attacker.sprite.x/y` each frame and redraws.
-- The mouth uses a **separate** `activeMouths` state slot (separate because the mouth lives 250ms vs. the line's 120ms — they cannot share a slot); `syncMouth` writes live `player.sprite.x/y` to both mouth objects each frame.
-- Retrack is **position-only** — orientation is set once at fire time and not re-synced. A fire-then-turn keeps the original orientation for ~250ms (acceptable; orientation-retrack is a deferred follow-up).
+**Drift-tracking:** both the line and the mouth follow the frog during platform drift, via `actionEffects.update()` (called each frame from `MainScene.update()`). Retrack is **position-only** — orientation is set once at fire time and not re-synced.
 
-**Truncate-at-hit (network):** the tongue draws to the *actual* target, not full range. `_fireTongueLocal` computes the hit tile at fire time from the client's known defender position (avoids a full-length overshoot on frame 1). The server's `onTongueHit` then truncates authoritatively via `truncateTongue`, locking length as `|hit − pull| + 1` (drift-proof — derived from server values, not the live attacker col). This requires `hitCol`/`hitRow` in the `tongueHit` broadcast (see Multiplayer).
+**Truncate-at-hit (network):** the tongue draws to the *actual* target, not full range. The server's `onTongueHit` truncates authoritatively via `truncateTongue`, locking length as `|hit − pull| + 1` (drift-proof).
 
 ### Player controls
 
-Controls are **not color-locked** in actual network play — this is easy to assume incorrectly from the key-binding setup code, so verify against `handlePlayerInput()` in `MainScene.js` if in doubt. In the network branch (the only reachable mode in current deployment):
+Controls are **not color-locked** in actual network play — verify against `handlePlayerInput()` in `MainScene.js` if in doubt. In the network branch (the only reachable mode in current deployment):
 
-- **Move:** WASD *or* Arrow keys — either works, regardless of which color (`red`/`blue`) the server assigned you.
-- **Fire tongue:** F *or* Enter *or* Right Ctrl — any of the three works, regardless of assigned color. The Right-Ctrl check is `consumeRightCtrl()` (not color-scoped despite the similarly-named function in older references).
+- **Move:** WASD *or* Arrow keys — either works, regardless of assigned color.
+- **Fire tongue:** F *or* Enter *or* Right Ctrl — any of the three works, regardless of assigned color.
 
-`player.controls` (`wasdControls` assigned to `red`, `arrowControls` assigned to `blue`) IS color-locked, but that assignment is only actually read in the **local same-keyboard multiplayer** code branch, which is confirmed unreachable in the current two-terminal/deployed setup. Don't use that assignment as a description of live-game behavior.
+`player.controls` IS color-locked, but that assignment is only read in the **local same-keyboard multiplayer** branch, which is confirmed unreachable in the current deployed setup.
 
 ### Round gate phases
 
@@ -124,49 +131,37 @@ The `update()` loop in `MainScene` gates all subsystems through `roundGate`:
 - `areHazardsEnabled(now)` — collision checked (delayed by `goHazardGraceMs` after GO)
 - `isScoringEnabled()` — lily pad capture checked
 
+⚠️ Best-of-N will likely need a phase or wrapper state above this (e.g. `matchIntermission`) between rounds within a series.
+
 ### Lane randomization
 
-Each match, `createMatchLanePlan()` picks one of three spawn templates per lane (A/B/C) and applies a speed multiplier within configured variance bounds. The debug summary string (visible with F3) encodes the full plan using each lane's actual row number, e.g. `R2:A@1.02(49) R3:B@0.98(93) R4:C@1.00(87) R5:A@0.95(61) | D8:A@1.01(121) D9:B@1.03(118) D10:C@0.97(109) D11:A@1.00(115)` — river rows 2–5, road rows 8–11 post board-redesign.
+Each match, `createMatchLanePlan()` picks one of three spawn templates per lane (A/B/C) and applies a speed multiplier within configured variance bounds. The debug summary string (visible with F3) encodes the full plan using each lane's actual row number.
 
 ## Multiplayer
 
 Online play uses a server-authoritative WebSocket architecture.
 
-- **Backend:** `server/index.js` (room management), `server/GameRoom.js` (20 tick/sec game loop — hazard movement, collision, scoring), `server/constants.js` (shared values)
-- **Client:** `src/systems/network.js` — WebSocket wrapper; clients send inputs, receive and apply authoritative state
+- **Backend:** `server/index.js` (room management), `server/GameRoom.js` (20 tick/sec game loop), `server/constants.js` (shared values)
+- **Client:** `src/systems/network.js` — WebSocket wrapper
 - **Room joining:** `?room=abc123` query param
-- **Deployment:** Backend on Railway (root directory set to `server` in Railway's service settings — this is a monorepo, Railway won't auto-detect the right folder otherwise), frontend on Netlify (base directory repo root, build command `npm run build`, publish directory `dist`).
-- **`_connectNetwork()` in `MainScene.js`** reads `import.meta.env.VITE_WS_URL` first, falling back to `${wsProtocol}//${window.location.host}/ws` (which only resolves correctly via the local Vite dev proxy). Production requires `VITE_WS_URL` set as a Netlify build-time env var pointing at the Railway `wss://` domain — **must not be marked "secret"** in Netlify, since Vite inlines it into the public JS bundle and Netlify's Secrets Controller fails the build if a flagged-secret value shows up in build output.
-- **Do not run laneSystem or collision client-side during online play** — server is the only authority for hazard positions and game state
+- **Deployment:** Backend on Railway (root directory set to `server`), frontend on Netlify (base directory repo root, build command `npm run build`, publish directory `dist`). ⚠️ **This repo needs its own Railway service and Netlify site** — do not point at the original project's infra.
+- **`_connectNetwork()` in `MainScene.js`** reads `import.meta.env.VITE_WS_URL` first, falling back to local dev proxy. Production requires `VITE_WS_URL` set as a Netlify build-time env var pointing at this repo's own Railway `wss://` domain — **must not be marked "secret"** in Netlify, since Vite inlines it into the public JS bundle.
+- **Do not run laneSystem or collision client-side during online play** — server is the only authority.
 
 ### Server tick model
 
-- **20 ticks/sec = 50ms per tick** (`server/constants.js`). Player sprite positions are **snapped on each tick, never interpolated** — for both local and opponent players (`_applyServerTick` does direct assignment `player.sprite.x = data.x`). There is no client-side smoothing; `applyPlatformCarry` is gated off in network mode. (This is why per-frame tongue retracking looks fine — it matches the body's own 50ms motion granularity.)
-- **Player IDs are literally `'red'` / `'blue'`.**
-- **Opponent-triggered effects (audio + visual) need direct local calls, not gating behind `localPlayerId`.** The server-echo guard (`attacker.id !== localPlayerId`) blocks backfill, so opponent handlers and touch paths must invoke local audio/visual directly.
+- **20 ticks/sec = 50ms per tick.** Player sprite positions are **snapped on each tick, never interpolated**. There is no client-side smoothing; `applyPlatformCarry` is gated off in network mode.
+- **Player IDs are literally `'red'` / `'blue'`.** ⚠️ Character skins are cosmetic only — don't let skin selection leak into the `red`/`blue` id system, keep them as separate concerns (id for game logic, skin for rendering).
+- **Opponent-triggered effects (audio + visual) need direct local calls, not gating behind `localPlayerId`.**
 
 ### Lane-plan broadcast (`vehicleSkins`)
 
-The synced lane-plan broadcast (sent on `gameStart` / round rebuild) carries a `vehicleSkins` array alongside the existing `templateId`/`speedMultiplier` fields. Road lanes each have a primary vehicle type plus an occasional alt skin (25% chance per spawn, capped at 2 alt-skin vehicles per lane), resolved server-side in `GameRoom.js`'s `materializeLane()`/`rollVehicleSkins()` — deliberately not rolled independently per client, so both players always see the identical skin on the identical vehicle. Any future "pick one of several visual variants" feature should follow this same server-resolves-and-broadcasts pattern.
+Road lanes each have a primary vehicle type plus an occasional alt skin (25% chance per spawn, capped at 2 per lane), resolved **server-side** in `GameRoom.js`'s `materializeLane()`/`rollVehicleSkins()` — deliberately not rolled independently per client, so both players always see the identical skin on the identical vehicle. **Character skin selection should follow this same server-resolves-and-broadcasts pattern**: whatever skin a player picks pre-match needs to be broadcast, not locally inferred, or the two clients could render different skins for the same player.
 
 ### tongueHit broadcast
 
-On a confirmed tongue hit, `server/GameRoom.js` `_tryTongue` broadcasts `tongueHit` with:
-- `pullCol` / `pullRow` — the pull destination (always exactly 1 tile from the attacker). Drives the defender pull in `applyTongueHit`.
-- `hitCol` / `hitRow` — the **actual snag tile** where the tongue connected (1–3 tiles out). Captured from the defender's position *before* the pull overwrites it. Used to truncate the tongue *visual* to the real hit distance. `network.js` forwards these to `onTongueHit`.
-- `attackerFacing` — applied to the attacker on the receiving client.
-
-> Note: the `hitCol`/`hitRow` addition required a **conscious server-rule waiver** (server files aren't normally touched for client-visual work) because the actual hit distance only exists server-side. Additive, low-risk.
-
-### Flies + speed buff
-
-Roaming collectibles. Server-authoritative like everything else — `server/GameRoom.js` owns all fly state:
-
-- **Spawn/persistence:** `_spawnFlies()` seeds `fly.count` flies in `_initGame` (fresh match). `_endScorePause` deliberately **does not** touch them, so — like pads — eaten flies stay gone across rounds within a match; a rematch/`scene.restart()` gets a fresh set. Config lives in `server/shared/gameData.json` under `fly` (count, speed range, turn-interval range, buff duration/factor, tongue-hit half-width), re-exported as `FLY` (server) and `GAME_TUNING.fly` (client).
-- **Movement (smooth despite 20-tick model):** flies move in **continuous pixel space** — `_updateFlies()` integrates velocity each tick with occasional random heading changes, bouncing off the inner grid region (off the outermost ring / above the HUD row). Broadcast carries `flies: [{id,x,y}]` and the client **snaps** each tick — identical to the vehicle/log model (smaller per-tick delta than vehicles, so no interpolation needed).
-- **Eating + buff:** `_tryEatFlies()` (called from `_processInputs` on a tongue flick, **independent** of `_tryTongue`'s opponent-pull — fires even with no opponent in range) eats any fly along the attacker's facing ray. Eating ≥1 fly sets `attacker.speedBuffUntil = now + buffDurationMs`, a wall-clock timer that survives respawn (`_resetPlayer` intentionally leaves it). While active, `_effectiveMoveCooldown()` halves the move cooldown (`buffMoveCooldownFactor`). `speedBuffUntil` is serialized in the tick and mirrored client-side so **both** move-cooldown gates (server `_processInputs`, client `_sendNetworkMove`) agree, and it drives the rainbow glow.
-- **No new network messages:** fly data rides inside the existing `tick`/`resync` payloads; `_sendResync` carries the current flies so a rejoiner sees the real count. **Fly-eaten feedback** (sparkle + sound) fires client-side when `_syncFlies` detects a fly id **vanish** from the payload — flies only ever vanish by being eaten, so both clients fire it independently with zero extra broadcasts. `_syncFlies(payload, announce)` passes `announce:false` on resync/initial so a snapshot revealing an already-eaten fly doesn't fire a spurious effect.
-- **No collision:** flies aren't in `platforms`/`vehicles`/`pads`, so no code path gives them any mechanical effect — a frog freely shares a tile with a fly.
+On a confirmed tongue hit, `server/GameRoom.js` `_tryTongue` broadcasts `tongueHit` with `pullCol`/`pullRow` (pull destination), `hitCol`/`hitRow` (actual snag tile, used to truncate the visual), and `attackerFacing`.
 
 ### Known audio quirk
-Web Audio API mobile unlock uses Phaser's own `scene.sys.game.sound.context` — do not create a separate `AudioContext` singleton or mobile unlock will break. iOS Safari does not resume the AudioContext without a user gesture (proven on-device).
+
+Web Audio API mobile unlock uses Phaser's own `scene.sys.game.sound.context` — do not create a separate `AudioContext` singleton or mobile unlock will break. iOS Safari does not resume the AudioContext without a user gesture (proven on-device). ⚠️ If the audio-pipeline decision moves to real files, this note still applies to Phaser's sound manager setup — the mobile-unlock-needs-a-user-gesture constraint doesn't go away just because the audio source changes.
