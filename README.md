@@ -1,31 +1,43 @@
-# Rib vs Bit — SEO + GEO Kit
+# Rib vs Bit: Super Turbo
 
-Four files, all drop-in ready for a Phaser/Netlify static site.
+The next edition of **Rib vs Bit**, a 1v1 browser Frogger game built with [Phaser 3.60.0](https://phaser.io/) and Vite. Two frog characters race across a shared board of river and road lanes to capture lily pads and score points.
 
-## 1. `llms.txt`
-Place at the site root: `/llms.txt` (so it resolves to `https://rib-vs-bit.netlify.app/llms.txt`).
-This is the GEO equivalent of a robots.txt — a plain-language summary AI answer engines (ChatGPT, Perplexity, etc.) can read to describe your game accurately.
+This repo is a fork of the original [Rib vs Bit](https://github.com/ClanNorris/rib-vs-bit), cloned with full git history. It has its own Netlify site and Railway service — the original stays live and untouched. Named after the Street Fighter II → Super Street Fighter II Turbo jump: same game at its core, a meaningfully bigger edition on top.
 
-## 2. `head-snippet.html`
-Merge the contents into the `<head>` of your `index.html`. Covers:
-- Real `<title>` and meta description (SEO)
-- Open Graph + Twitter card tags (link previews when shared)
-- JSON-LD `VideoGame` structured data (GEO — this is what LLMs and rich-result crawlers parse)
+Planned for this edition: a 16-bit visual and audio overhaul, selectable character skins, new hazard types, and a Best-of-N match format with win-count tracking. See `CLAUDE.md` for full architecture notes and `super-turbo-status.md` for current project status and backlog.
 
-Two placeholders to fill in once you have a promo image:
-- `og:image`
-- `twitter:image`
-A 1200x630px screenshot or title-card image works well.
+## Commands
 
-## 3. `robots.txt`
-Place at site root: `/robots.txt`. Points crawlers to the sitemap and allows full indexing.
+```bash
+npm run dev       # start Vite dev server (hot reload)
+npm run build     # production build → dist/
+npm run preview   # serve the production build locally
+npm test          # run the vitest suite
+npm run test:watch  # vitest in watch mode
+```
 
-## 4. `sitemap.xml`
-Place at site root: `/sitemap.xml`. Single-page site for now — add more `<url>` entries if you add pages (e.g. a devlog or "Super Turbo" page later).
+The multiplayer backend runs separately:
 
-## Deploy
-Since you're on Netlify, drop `llms.txt`, `robots.txt`, and `sitemap.xml` into your `public/` (or static assets) folder so they get served at the root, and merge `head-snippet.html` into your existing `index.html` `<head>`. Redeploy as usual.
+```bash
+cd server
+npm run dev        # node --watch index.js — WebSocket server
+```
 
-## Next reps (optional, later)
-- Add a short "How to Play" or "About" text block to the page itself — right now there's almost no crawlable body text beyond the controls list.
-- When "Super Turbo" ships, add a second sitemap entry and a devlog post — that's a natural backlink/content opportunity for SEO.
+## Multiplayer
+
+Online play uses a server-authoritative WebSocket architecture. Join a room with the `?room=abc123` query param. See `CLAUDE.md`'s Multiplayer section for the full server tick model and networking notes.
+
+## Deployment
+
+- **Frontend:** Netlify, base directory repo root, build command `npm run build`, publish directory `dist`.
+- **Backend:** Railway, root directory set to `server`.
+- Requires `VITE_WS_URL` set as a Netlify build-time env var, pointing at this repo's own Railway `wss://` domain. Must not be marked "secret" in Netlify, since Vite inlines it into the public JS bundle.
+
+## Docs
+
+- [`CLAUDE.md`](./CLAUDE.md) — architecture, systems, gotchas, and open decisions for this edition.
+- [`super-turbo-status.md`](./super-turbo-status.md) — current project status, backlog, and session-start checklist.
+
+## License
+
+MIT — see [`LICENSE`](./LICENSE).

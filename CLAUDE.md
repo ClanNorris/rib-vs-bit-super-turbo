@@ -6,9 +6,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 **Rib vs Bit: Super Turbo** — the next edition of Rib vs Bit, a 1v1 browser Frogger game built with [Phaser 3.60.0](https://phaser.io/) and Vite. Two frog characters race across a shared board of river and road lanes to capture lily pads and score points.
 
-This repo is a **fork of the original Rib vs Bit** (`github.com/ClanNorris/rib-vs-bit`), cloned with full git history at the point where the board-redesign session (July 8, 2026) shipped. It is a separate repo, separate Netlify site, and separate Railway service — the original stays live and untouched. Super Turbo is free to diverge; there is no requirement to keep the two codebases in sync going forward.
+This repo is a **fork of the original Rib vs Bit** (`github.com/ClanNorris/rib-vs-bit`), cloned with full git history. It is a separate repo, separate Netlify site, and separate Railway service — the original stays live and untouched. Super Turbo is free to diverge; there is no requirement to keep the two codebases in sync going forward.
 
-> **Everything below this line was inherited from the original repo's CLAUDE.md at fork time.** It describes the state of the code as of the fork. Sections marked ⚠️ are expected to go stale as Super Turbo's scope lands — update them when the corresponding work happens, don't trust them blindly once that work starts.
+> **Everything below this line was inherited from the original repo's CLAUDE.md, then corrected against the actual fork-point commit.** The original version of this doc was drafted from a project knowledge base snapshotted at the July 8, 2026 board-redesign session — but the repo kept moving after that (a Vitest test suite, a mid-match reconnect/hardening pass, and a roaming-flies feature all landed afterward), and the actual fork point sits after all of it. Sections below have been corrected to match; anything still marked ⚠️ is expected to go stale as Super Turbo's scope lands — update it when the corresponding work happens, don't trust it blindly once that work starts.
 
 ## What's Changing in Super Turbo
 
@@ -32,12 +32,14 @@ These two need answers before the corresponding Code sessions start. Both are bi
 ## Commands
 
 ```bash
-npm run dev       # start Vite dev server (hot reload)
-npm run build     # production build → dist/
-npm run preview   # serve the production build locally
+npm run dev         # start Vite dev server (hot reload)
+npm run build       # production build → dist/
+npm run preview     # serve the production build locally
+npm test            # run the vitest suite once
+npm run test:watch  # vitest in watch mode
 ```
 
-No test runner is configured (`npm test` exits with error).
+A vitest suite exists (`test/`), covering server tick logic (`gameRoom.tick.test.js`), room lifecycle and mid-match reconnect (`gameRoom.lifecycle.test.js`), WebSocket hardening — origin allowlist, room-ID validation, heartbeat sweep, input-queue cap (`server.hardening.test.js`, `server.integration.test.js`) — and client/server shared-config parity (`parity.test.js`). See `code-review-2026-07-13.md` at the repo root for the review that prompted most of this.
 
 ## Architecture (inherited from Rib vs Bit at fork time)
 
@@ -92,6 +94,9 @@ Key systems:
 | `hud` | `systems/hud.js` | Score display, messages in the HUD row. ⚠️ Needs match win-count display for Best-of-N. |
 | `touchControls` | `systems/touchControls.js` | On-screen D-pad on mobile. Injected at the first `GO!`; not present during the first countdown. Not torn down on round reset — persists visibly (but inert, inputs gated) through the inter-round countdown. Known minor cosmetic issue, consciously not fixed upstream. |
 | `debugOverlay` | `systems/debugOverlay.js` | Toggle with F3 — shows lane plan, player state, phase info. |
+| `effects` | `systems/effects.js` | Generic tracked visual-effects helper (e.g. `spawnImpact()` — the impact-ring/spark used for the fly-eat pickup, see "Flies" below). Distinct from `actionEffects` (tongue-specific visuals) and `playerFeedback` (player-body reactions) below — three separate systems, don't conflate them. ⚠️ Not in the original snapshot this doc was drafted from. |
+| `intro` | `systems/intro.js` | Round-intro staging sequence, wired to `audio`/`announcer` callbacks. ⚠️ Not in the original snapshot this doc was drafted from. |
+| `playerFeedback` | `systems/playerFeedback.js` | Player pop/shake/tint reactions (hit, death, etc.). ⚠️ Not in the original snapshot this doc was drafted from — cross-check against `abilities.js`'s `applyTongueHit` description above, which may now delegate here rather than doing this inline. |
 
 ### Entities
 
@@ -100,6 +105,17 @@ Key systems:
 - `src/builders/worldBuilder.js` — `buildWorld()` draws the board background and populates `platforms`, `vehicles`, `platformDecorations`, `bluePads`, `redPads` arrays. Called once per round start.
 
 **Gotcha:** `Phaser.GameObjects.Polygon`'s default origin does not correctly center point sets defined symmetrically around `(0,0)` — `GetAABB` tracks the true `minX`/`minY`, but `updateDisplayOrigin()` only uses `width`/`height`, discarding where the box starts, so the rendered shape lands offset by `-0.5*width, -0.5*height`. This affects `sportsCar`/`cyberTruck` (both use `scene.add.polygon`). Plain `rectangle`/`circle` objects don't have this quirk. Any future polygon-based decoration (including new hazards) must define points in `0..width, 0..height` space, not `-half..+half`. **This bug is still real even if the graphics pipeline moves to sprites for characters** — anything still built with `add.polygon` will hit it.
+
+### Flies (roaming pickup, speed buff)
+
+⚠️ Not in the original snapshot this doc was drafted from — landed via `Add roaming flies with 2x speed-boost buff`, after the July 8 board-redesign session. Structurally different from every hazard described above, worth reading closely before adding new hazards or pickups.
+
+- **Server-owned, pixel-space, not tile/lane-based.** Unlike every hazard above, flies aren't slotted into a `ROW` or a lane. `GameRoom.js` spawns `FLY.count` (3) of them at random positions and moves them each tick with a bouncing random-walk: random heading, direction flips at the board bounds, re-heads at a random interval between `turnIntervalMinMs`/`turnIntervalMaxMs`. Raw x/y rides in the tick payload, no tile snapping.
+- **Client reconciliation is id-keyed**, not lane-synced. `MainScene.js` keeps a `flies` Map (`fly0`, `fly1`, `fly2`, ...): a new id spawns a sprite via `createFly()` in `platformFactory.js`, an existing id snaps to the authoritative x/y, and an id the server stops reporting gets destroyed locally. Flies never respawn once eaten, so a fly disappearing always means "eaten," never desync.
+- **Eaten via tongue, not movement.** `_tryTongue` in `GameRoom.js` checks for any fly within `FLY.tongueHitHalfWidthPx` of the attacker's facing ray — independent of, and in addition to, the normal opponent-hit check in that same tongue flick. Eating ≥1 fly grants/refreshes a `speedBuffUntil` timestamp on the attacker.
+- **Buff effect:** while `Date.now() < speedBuffUntil`, the player's effective move cooldown is multiplied by `FLY.buffMoveCooldownFactor` (0.5, i.e. 2x move speed) until `FLY.buffDurationMs` (5s) elapses. The client mirrors this off the same timestamp to gate its own move-cooldown check — `gameTuning.js` calls out `buffMoveCooldownFactor` specifically as "the ONE shared value the client actually gates on," everything else about flies is server-owned.
+- **Config lives once**, in `server/shared/gameData.json` (`fly: { count, minSpeedPx, maxSpeedPx, turnIntervalMinMs/MaxMs, buffDurationMs, buffMoveCooldownFactor, tongueHitHalfWidthPx }`), imported verbatim by both `server/constants.js` (as `FLY`) and `src/config/gameTuning.js` (as `fly`). This single-source pattern is **not** yet used by the lane/pad config elsewhere in the codebase — worth using as the template if that older duplication gap ever gets fixed.
+- **Visual:** `createFly()` builds a small wing/body/head Container, rendered above any frog it overlaps. Eating one fires `effects.js`'s `spawnImpact()` at the fly's last position, and the attacker gets a rainbow hue-cycle "invincibility-star" visual on its sprite for the buff's duration (see `frogFactory.js`).
 
 ### Tongue attack visuals
 
@@ -147,6 +163,16 @@ Online play uses a server-authoritative WebSocket architecture.
 - **Deployment:** Backend on Railway (root directory set to `server`), frontend on Netlify (base directory repo root, build command `npm run build`, publish directory `dist`). ⚠️ **This repo needs its own Railway service and Netlify site** — do not point at the original project's infra.
 - **`_connectNetwork()` in `MainScene.js`** reads `import.meta.env.VITE_WS_URL` first, falling back to local dev proxy. Production requires `VITE_WS_URL` set as a Netlify build-time env var pointing at this repo's own Railway `wss://` domain — **must not be marked "secret"** in Netlify, since Vite inlines it into the public JS bundle.
 - **Do not run laneSystem or collision client-side during online play** — server is the only authority.
+
+### Server hardening and reconnect (⚠️ not in the original snapshot this doc was drafted from)
+
+`code-review-2026-07-13.md` (committed at the repo root) is a principal-engineer review of the original repo, done after the July 8 board-redesign session. Read it before making non-trivial changes to `server/`. Follow-up commits addressed a chunk of its findings, using its own priority numbering:
+
+- Mid-match disconnect/reconnect with server-side resync (P2).
+- WebSocket hardening: Origin allowlist, room-ID shape validation, heartbeat/ping-pong sweep for dead sockets, input-queue cap, rate limiting, payload-size cap, `/health` endpoint (P3).
+- Client authority, shared config data, hygiene, and fairness fixes (P4–P7) — includes moving hand-copied game data toward the single-source `gameData.json` pattern the "Flies" section above describes.
+
+**This doc has not been checked line-by-line against every finding in that review.** Treat the review file itself as the source of truth for what's fixed vs. still open — don't assume a finding is resolved just because a later commit references its priority number. Worth a dedicated pass before Super Turbo does any deep networking work.
 
 ### Server tick model
 
