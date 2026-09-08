@@ -41,27 +41,40 @@ The next edition of Rib vs Bit — same core 1v1 Frogger-style PvP loop (two fro
 
 ## Current State — Kickoff (July 29, 2026)
 
-**Status: scope defined, structural approach decided (fork with git history, separate infra, current game stays live). Repo/Netlify/Railway fork itself not yet executed — that's the first concrete task, before any feature work starts.**
+**Status: repo fork confirmed done (`origin` points at `ClanNorris/rib-vs-bit-super-turbo`, separate from the original). Graphics pipeline decision still open, but candidate prep work is well underway — see 2026-08-08 entry below. Audio pipeline decision untouched.**
 
 ### Decided
 
-- Fork strategy: `git clone` with full history → new GitHub repo → new Netlify site → new Railway service. No shared repo/branch with the original; divergence is fine going forward.
+- Fork strategy: `git clone` with full history → new GitHub repo → new Netlify site → new Railway service. No shared repo/branch with the original; divergence is fine going forward. **Repo half of this is confirmed done** — git remote check on 2026-08-08 confirmed.
 - Original Rib vs Bit stays live, untouched, on its existing infra throughout Super Turbo development.
 - Scope floor: 16-bit graphics, 16-bit audio, selectable character skins, new hazards, Best-of-N match format with win-count tracking, plus whatever else surfaces during development.
 
 ### Not yet decided — blocking first feature sessions
 
-- **Graphics pipeline.** Real sprite sheets/texture atlas vs. procedural `Graphics`-shapes redrawn in a 16-bit palette. Blocks: character skins work, hazard visual work, theme.js changes.
-- **Audio pipeline.** Real 16-bit audio files vs. synthesized Web Audio tones re-tuned to sound chiptune-like. Blocks: any sound work.
+- **Graphics pipeline.** Real sprite sheets/texture atlas vs. procedural `Graphics`-shapes redrawn in a 16-bit palette. Blocks: character skins work, hazard visual work, theme.js changes. **Candidate-sprite-path prep is largely done** (see 2026-08-08 entry) but the decision itself isn't locked until there's an actual in-engine mockup to react to.
+- **Audio pipeline.** Real 16-bit audio files vs. synthesized Web Audio tones re-tuned to sound chiptune-like. Blocks: any sound work. **No work started on this thread yet.**
 
 Both should be settled — ideally with a quick mockup or audio sample, same "mockup before code" principle that worked well for the board-redesign visual pass — before the first Code session touching graphics or sound.
 
 ### Not yet started
 
-- Repo fork execution (clone, rename, new remote, push).
-- New Netlify site + Railway service provisioning, new `VITE_WS_URL` env var.
+- Netlify site + Railway service provisioning, new `VITE_WS_URL` env var — `.env.example` still has the generic placeholder, unconfirmed whether real infra is provisioned yet (couldn't verify from repo contents alone, worth a direct check).
 - ClickUp list setup for Super Turbo.
-- All feature work: skins, new hazards, Best-of-N, win count, visual/audio overhaul.
+- In-engine sprite mockup (see 2026-08-08 entry) — the actual next step before the graphics-pipeline decision can be made.
+- All other feature work: skins, new hazards, Best-of-N, win count, audio overhaul.
+
+### 2026-08-08 — candidate sprite-path prep (not a locked decision)
+
+Sourced "Frogs Pixel Asset Pack" (itch.io, pop-shop-packs) as a candidate for the sprite side of the graphics-pipeline decision. Work done so far, all as reference/candidate material, nothing wired into `src/`:
+
+- Finalized a 6-color skin roster (red, green, blue, purple, teal, magenta) chosen to avoid hue collisions with existing hazard colors in `theme.js` (dropped brown/orange/yellow — they matched `log`, `car`, and `sportsCar` respectively) — see `assets/reference/frog-pack-1/`.
+- Confirmed the pack's `hats/` overlay files are frame-aligned to the body sheets, validating a color-frog + layered-hat-accessory approach to skins/cosmetics.
+- Built and independently verified a Phaser texture atlas (`assets/reference/frog-pack-1/frog_atlas.json`) with all 20 frames classified into the pack's real animations (idle ×10, idle-judging ×1 — soft call, croak ×3, jump ×2, hurt-sitting ×3, hurt-jumping ×1) and centered `sourceSize`/`spriteSourceSize` to match `frogFactory.js`'s existing center-anchor convention.
+- Confirmed this pack has only one facing direction baked in — `flipX` covers left/right, up/down has no dedicated art. Not a regression (current procedural frog only shifts pupils, doesn't rotate the body) but a real constraint to weigh in the final decision.
+- Regenerable tooling: `tools/recolor_frog_sprite.py` (new colors via HSV hue reassignment) and `tools/build_frog_atlas.py` (atlas regeneration).
+- License note: pack forbids running its assets through generative AI software — see memory for full terms.
+
+**Next step:** wire `frog_atlas.json` + `frog_blue_spritesheet.png` into a small standalone Phaser mockup (not `frogFactory.js` itself — keep it fully reversible until the decision is locked) to actually see the sprite animate at real in-game scale, including a hat overlay composited on top. That mockup is what turns this from "looks good in static crops" into an actual yes/no on the graphics-pipeline decision.
 
 ---
 
