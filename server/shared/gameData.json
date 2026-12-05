@@ -47,5 +47,8 @@
     "buffDurationMs": 5000,
     "buffMoveCooldownFactor": 0.5,
     "tongueHitHalfWidthPx": 24
+  },
+  "series": {
+    "bestOfOptions": [1, 3, 5]
   }
 }

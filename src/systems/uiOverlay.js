@@ -1,5 +1,6 @@
 // src/systems/uiOverlay.js
 import { isMobile } from '../utils/device';
+import { BEST_OF_OPTIONS, normalizeBestOf } from './network';
 
 export function createUiOverlaySystem(scene) {
   const managedObjects = new Set();
@@ -65,7 +66,13 @@ export function createUiOverlaySystem(scene) {
     return panel;
   }
 
-    function showTitleScreen({ onStart, roomUrl, bestOf = 1 } = {}) {
+  function showTitleScreen({
+    onStart,
+    roomUrl,
+    bestOf = 1,
+    lockedBestOf = false,
+    hostLockedMessage = null,
+  } = {}) {
     clearOverlay();   // clean anything left from before
 
     const centerX = scene.scale.width / 2;
@@ -82,8 +89,8 @@ export function createUiOverlaySystem(scene) {
       .setScrollFactor(0)
       .setDepth(1000);
 
-    const bestOfOptions = [1, 3, 5];
-    let selectedBestOf = bestOfOptions.includes(bestOf) ? bestOf : 1;
+    let selectedBestOf = normalizeBestOf(bestOf);
+    let urlLabel = null;
 
     const startGame = () => {
       if (!onStart) return;
@@ -104,12 +111,12 @@ export function createUiOverlaySystem(scene) {
 
     createTrackedRectangle(centerX, centerY - 118 + mobileOffset, 528, 8, 0xfacc15);
 
-    const ribBar = createTrackedRectangle(centerX - 146, centerY - 26 + mobileOffset, 154, 10, 0xef4444);
-    const bitBar = createTrackedRectangle(centerX + 146, centerY - 26 + mobileOffset, 154, 10, 0x3b82f6);
+    createTrackedRectangle(centerX - 146, centerY - 26 + mobileOffset, 154, 10, 0xef4444);
+    createTrackedRectangle(centerX + 146, centerY - 26 + mobileOffset, 154, 10, 0x3b82f6);
     const versusBadge = track(scene.add.circle(centerX, centerY - 26 + mobileOffset, 26, 0x111827).setDepth(10));
     versusBadge.setStrokeStyle(3, 0xfacc15, 1);
 
-    const onAirDot = track(scene.add.circle(centerX - 226, centerY - 118 + mobileOffset, 5, 0xef4444).setDepth(10));
+    track(scene.add.circle(centerX - 226, centerY - 118 + mobileOffset, 5, 0xef4444).setDepth(10));
 
     createCenteredText(centerX - 184, centerY - 118 + mobileOffset, 'ON AIR', {
       fontSize: '14px', color: '#fee2e2', fontStyle: 'bold', stroke: '#4A4A4A', strokeThickness: 2, letterSpacing: 1.4,
@@ -141,18 +148,38 @@ export function createUiOverlaySystem(scene) {
       fontSize: '16px', color: '#facc15', fontStyle: 'bold', letterSpacing: 1.5,
     });
 
-    const cycleBestOf = () => {
-      const index = bestOfOptions.indexOf(selectedBestOf);
-      const next = (index + 1) % bestOfOptions.length;
-      selectedBestOf = bestOfOptions[next];
-      seriesText.setText(`SERIES: BEST OF ${selectedBestOf}`);
+    const syncUrlLabel = () => {
+      if (urlLabel?.active) urlLabel.setText(window.location.href);
+    };
+
+    const writeBestOfToUrl = (n) => {
       try {
         const url = new URL(window.location.href);
-        url.searchParams.set('bestOf', String(selectedBestOf));
+        url.searchParams.set('bestOf', String(n));
         history.replaceState(null, '', url.toString());
       } catch {
         // no-op for malformed environments
       }
+      syncUrlLabel();
+    };
+
+    const refreshBestOfLabels = () => {
+      seriesText.setText(`SERIES: BEST OF ${selectedBestOf}`);
+      if (bestOfPillText?.active) bestOfPillText.setText(`BO${selectedBestOf}`);
+    };
+
+    const setBestOf = (n) => {
+      if (lockedBestOf) return;
+      selectedBestOf = normalizeBestOf(n);
+      refreshBestOfLabels();
+      writeBestOfToUrl(selectedBestOf);
+    };
+
+    const cycleBestOf = () => {
+      if (lockedBestOf) return;
+      const index = BEST_OF_OPTIONS.indexOf(selectedBestOf);
+      const next = BEST_OF_OPTIONS[(index + 1) % BEST_OF_OPTIONS.length];
+      setBestOf(next);
     };
 
     const promptText = isMobileDevice ? 'TAP ANYWHERE TO START' : 'PRESS ANY KEY TO START';
@@ -171,19 +198,26 @@ export function createUiOverlaySystem(scene) {
     createCenteredText(centerX - 94, bestOfHintY, 'BEST OF', {
       fontSize: '11px', color: '#64748b', fontStyle: 'bold', letterSpacing: 2,
     });
-    const bestOfPill = createTrackedRectangle(centerX + 10, bestOfHintY, 74, 24, 0x172554, 0.95);
-    bestOfPill.setStrokeStyle(1, 0x3b82f6, 0.7);
-    bestOfPill.setInteractive({ useHandCursor: true });
+    const bestOfPill = createTrackedRectangle(centerX + 10, bestOfHintY, 74, 24, lockedBestOf ? 0x334155 : 0x172554, 0.95);
+    bestOfPill.setStrokeStyle(1, lockedBestOf ? 0x64748b : 0x3b82f6, 0.7);
+    if (!lockedBestOf) {
+      bestOfPill.setInteractive({ useHandCursor: true });
+      bestOfPill.on('pointerdown', (pointer, localX, localY, event) => {
+        event.stopPropagation();
+        cycleBestOf();
+      });
+    }
     bestOfPill.setDepth(1001);
     const bestOfPillText = createCenteredText(centerX + 10, bestOfHintY, `BO${selectedBestOf}`, {
-      fontSize: '12px', color: '#60a5fa', fontStyle: 'bold',
+      fontSize: '12px', color: lockedBestOf ? '#94a3b8' : '#60a5fa', fontStyle: 'bold',
     });
     bestOfPillText.setDepth(1002);
-    bestOfPill.on('pointerdown', (pointer, localX, localY, event) => {
-      event.stopPropagation();
-      cycleBestOf();
-      bestOfPillText.setText(`BO${selectedBestOf}`);
-    });
+
+    if (hostLockedMessage) {
+      createCenteredText(centerX, bestOfHintY + 22, hostLockedMessage, {
+        fontSize: '11px', color: '#93c5fd', fontStyle: 'bold',
+      });
+    }
 
     createCenteredText(centerX, centerY + 212 + mobileOffset + mobileBottomOffset, 'an 8-Bit Twist by Eric Norris', {
       fontSize: '14px', color: '#94a3b8', fontStyle: 'bold', fontFamily: 'monospace', letterSpacing: 2,
@@ -201,7 +235,7 @@ export function createUiOverlaySystem(scene) {
       const urlBoxX = centerX - 44;
       const urlBg = createTrackedRectangle(urlBoxX, shareRowY, 400, 28, 0x0f172a, 0.95);
       urlBg.setStrokeStyle(1, 0x334155, 1);
-      createCenteredText(urlBoxX, shareRowY, roomUrl, {
+      urlLabel = createCenteredText(urlBoxX, shareRowY, window.location.href, {
         fontSize: '11px', color: '#94a3b8', fontFamily: 'monospace',
       });
 
@@ -220,7 +254,8 @@ export function createUiOverlaySystem(scene) {
       copyBg.on('pointerout',  () => copyBg.setFillStyle(0x172554, 0.95));
       copyBg.on('pointerdown', (pointer, localX, localY, event) => {
         event.stopPropagation();
-        navigator.clipboard?.writeText(roomUrl).catch(() => {});
+        // Always copy the live URL so pill changes are reflected.
+        navigator.clipboard?.writeText(window.location.href).catch(() => {});
         copyTxt.setText('Copied!');
         scene.time.delayedCall(1500, () => { if (copyTxt.active) copyTxt.setText('Copy'); });
       });
@@ -228,33 +263,20 @@ export function createUiOverlaySystem(scene) {
 
     // Desktop keyboard fallback
     const keyHandler = (event) => {
-      if (event?.code === 'Digit1') {
-        selectedBestOf = 1;
-        seriesText.setText(`SERIES: BEST OF ${selectedBestOf}`);
-        bestOfPillText.setText(`BO${selectedBestOf}`);
-        return;
-      }
-      if (event?.code === 'Digit3') {
-        selectedBestOf = 3;
-        seriesText.setText(`SERIES: BEST OF ${selectedBestOf}`);
-        bestOfPillText.setText(`BO${selectedBestOf}`);
-        return;
-      }
-      if (event?.code === 'Digit5') {
-        selectedBestOf = 5;
-        seriesText.setText(`SERIES: BEST OF ${selectedBestOf}`);
-        bestOfPillText.setText(`BO${selectedBestOf}`);
-        return;
-      }
-      if (event?.code === 'KeyB') {
-        cycleBestOf();
-        bestOfPillText.setText(`BO${selectedBestOf}`);
-        return;
+      if (!lockedBestOf) {
+        if (event?.code === 'Digit1') { setBestOf(1); return; }
+        if (event?.code === 'Digit3') { setBestOf(3); return; }
+        if (event?.code === 'Digit5') { setBestOf(5); return; }
+        if (event?.code === 'KeyB') { cycleBestOf(); return; }
       }
       startGame();
     };
     scene.input.keyboard.on('keydown', keyHandler);
     addCleanup(() => scene.input.keyboard.off('keydown', keyHandler));
+
+    // Ensure URL reflects the normalized / host-locked bestOf on first paint.
+    refreshBestOfLabels();
+    writeBestOfToUrl(selectedBestOf);
   }
 
   function showWaitingMessage() {
@@ -338,10 +360,10 @@ export function createUiOverlaySystem(scene) {
       fontSize: '30px', color: winnerTextColor, fontStyle: 'bold', stroke: winnerStroke, strokeThickness: 5,
     });
 
-    createCenteredText(centerX, centerY + 72 + mobileWinOffset, `FINAL SCORE ${ribScore} - ${bitScore}`, {
+    createCenteredText(centerX, centerY + 72 + mobileWinOffset, seriesScoreText || 'SERIES COMPLETE', {
       fontSize: '18px', color: '#facc15', fontStyle: 'bold', letterSpacing: 1.2,
     });
-    createCenteredText(centerX, centerY + 102 + mobileWinOffset, seriesScoreText || 'Broadcast concluded', {
+    createCenteredText(centerX, centerY + 102 + mobileWinOffset, `LAST ROUND ${ribScore} - ${bitScore}`, {
       fontSize: '16px', color: '#93c5fd', fontStyle: 'bold',
     });
     createCenteredText(centerX, centerY + 128 + mobileWinOffset, 'Broadcast concluded', {
@@ -490,6 +512,16 @@ export function createUiOverlaySystem(scene) {
     });
   }
 
+  function showServerError({ message, onPlayAgain } = {}) {
+    _showEndCard({
+      title: 'ROOM UNAVAILABLE',
+      titleSize: '34px',
+      subtitle: (message || 'Unable to join room').toUpperCase(),
+      buttonLabel: 'START A NEW ROOM',
+      onButton: onPlayAgain,
+    });
+  }
+
   // Transient overlay shown while auto-reconnect is retrying. Idempotent build;
   // setReconnectAttempt() updates the attempt line without a rebuild.
   function showReconnecting() {
@@ -555,6 +587,7 @@ export function createUiOverlaySystem(scene) {
     showGameOver,
     showAbandoned,
     showConnectionLost,
+    showServerError,
     showReconnecting,
     setReconnectAttempt,
     updateReadyState,

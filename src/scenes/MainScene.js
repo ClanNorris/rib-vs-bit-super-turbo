@@ -37,7 +37,7 @@ import { createDebugOverlaySystem } from '../systems/debugOverlay';
 import { createPauseOverlaySystem } from '../systems/pauseOverlay';
 import { createRoundGateSystem } from '../systems/roundGate';
 import { createTouchControls } from '../systems/touchControls';
-import { createNetworkSystem, resolveRoomConfig } from '../systems/network';
+import { createNetworkSystem, resolveRoomConfig, fetchRoomStatus, normalizeBestOf } from '../systems/network';
 import { dirVector, clamp } from '../systems/helpers';
 
 export class MainScene extends Phaser.Scene {
@@ -91,8 +91,11 @@ export class MainScene extends Phaser.Scene {
     this.touchControlsRed = null;
 	this.touchControlsBlue = null;
 	  
+    // Online sessions use a fixed neutral lane plan until gameStart replaces it
+    // with the server's authoritative plan — avoids two waiting tabs looking out of sync.
     const lanePlan = createMatchLanePlan({
-      randomizationEnabled: GAME_TUNING.laneRandomization.randomizePerMatch,
+      randomizationEnabled: false,
+      speedVarianceEnabled: false,
     });
     this.riverLanes = lanePlan.riverLanes;
     this.roadLanes = lanePlan.roadLanes;
@@ -264,13 +267,22 @@ export class MainScene extends Phaser.Scene {
     this.localPlayerId = null;
 
     this.network = createNetworkSystem({
-      onJoined: (playerId, roomId) => {
+      onJoined: (playerId, roomId, series) => {
         if (import.meta.env.DEV) console.log('[net] joined as', playerId, 'in room', roomId);
         this.localPlayerId = playerId;   // identity
         this.isNetworkMatch = true;      // mode — never cleared
+        if (series) {
+          const priorBestOf = this.bestOf;
+          this._applySeriesState(series);
+          if (priorBestOf !== this.bestOf) {
+            this.hud?.showMessage(`Series is Best of ${this.bestOf} (set by host)`);
+            this.time.delayedCall(1800, () => this.hud?.clearMessage?.());
+          }
+        }
       },
-      onWaiting: () => {
+      onWaiting: (series) => {
         if (import.meta.env.DEV) console.log('[net] waiting for opponent');
+        if (series) this._applySeriesState(series);
         this.uiOverlay?.showWaitingMessage?.();
       },
       onGameStart: (lanePlan) => {
@@ -281,7 +293,7 @@ export class MainScene extends Phaser.Scene {
         this.uiOverlay?.hideWaitingMessage?.();
         this.hud?.clearDisconnectCountdown();
         this._applyServerLanePlan(lanePlan);
-        // Intro fires on countdown:3 so AudioContext has a chance to resume first
+        // Intro fires on server countdown messages (3 → 2 → GO)
       },
       onSeriesUpdate: (seriesMsg) => {
         this._applySeriesState(seriesMsg);
@@ -291,15 +303,7 @@ export class MainScene extends Phaser.Scene {
         }
       },
       onCountdown: (value) => {
-        // A mid-countdown rejoin is driven by the resync path, not here, so
-        // guard against a double intro if both a stray countdown:3 and a
-        // resync arrive.
-        if (value === 3 && this.localPlayerId && !this._roundIntroActive) {
-          if (import.meta.env.DEV) console.log('[net] countdown', value);
-          this.audio?.initContext?.();
-          this.uiOverlay?.clearOverlay();
-          this.startRoundIntro();
-        }
+        this._handleServerCountdown(value);
       },
       onTick: (state) => this._applyServerTick(state),
       onScore: ({ playerId, scores }) => {
@@ -424,7 +428,15 @@ export class MainScene extends Phaser.Scene {
           },
         });
       },
-      onError: (msg) => { if (import.meta.env.DEV) console.warn('[net] error', msg); },
+      onError: (msg) => {
+        if (import.meta.env.DEV) console.warn('[net] error', msg);
+        this.uiOverlay?.showServerError?.({
+          message: msg || 'Unable to join room',
+          onPlayAgain: () => {
+            window.location.href = window.location.origin;
+          },
+        });
+      },
       onDisconnected: () => {
         // Only reached on an INTENTIONAL close (scene teardown / navigation).
         // Unexpected drops go through onConnectionLost + auto-reconnect.
@@ -441,10 +453,10 @@ export class MainScene extends Phaser.Scene {
       winsToTakeSeries: this.winsToTakeSeries,
       wins: this.seriesWins,
     });
-    const roomUrl = window.location.href;
     this._pendingRoom = room;           // stash for _connectNetwork()
     this._pendingBestOf = this.bestOf;  // stashed for initial connect only
     this._networkConnected = false;
+    this._hadRoomParam = roomConfig.hadRoomParam;
 
 
     this.debugOverlay = createDebugOverlaySystem(this, {
@@ -475,30 +487,11 @@ export class MainScene extends Phaser.Scene {
 
     if (this.skipTitle) {
       this._connectNetwork();
-      // Network mode: intro fires once via onCountdown:3 when the server starts the
-      // match (both players present). Only start it locally in true local mode.
+      // Network mode: intro fires via server countdown. Local mode starts now.
       if (!this._pendingRoom) this.startRoundIntro();
     } else {
       this.roundGate.setMenu();
-      this.uiOverlay.showTitleScreen({
-        onStart: (nextBestOf) => {
-          this.bestOf = nextBestOf ?? this.bestOf;
-          this.winsToTakeSeries = Math.ceil(this.bestOf / 2);
-          this._pendingBestOf = this.bestOf;
-          this._applySeriesState({
-            bestOf: this.bestOf,
-            winsToTakeSeries: this.winsToTakeSeries,
-            wins: { red: 0, blue: 0 },
-          });
-          this._connectNetwork();
-          // Network mode: intro deferred to onCountdown:3 (fires when opponent joins).
-          // The "waiting for opponent" overlay covers the gap. Local mode has no
-          // server countdown, so start the intro immediately.
-          if (!this._pendingRoom) this.startRoundIntro();
-        },
-        roomUrl,
-        bestOf: this.bestOf,
-      });
+      this._showTitleWithRoomLookup();
     }
   }
 
@@ -724,6 +717,18 @@ export class MainScene extends Phaser.Scene {
       tongue: Phaser.Input.Keyboard.KeyCodes.ENTER,
     });
 
+    // Keep arrows/WASD from scrolling side panels while the game has focus.
+    this.input.keyboard.addCapture([
+      Phaser.Input.Keyboard.KeyCodes.UP,
+      Phaser.Input.Keyboard.KeyCodes.DOWN,
+      Phaser.Input.Keyboard.KeyCodes.LEFT,
+      Phaser.Input.Keyboard.KeyCodes.RIGHT,
+      Phaser.Input.Keyboard.KeyCodes.W,
+      Phaser.Input.Keyboard.KeyCodes.A,
+      Phaser.Input.Keyboard.KeyCodes.S,
+      Phaser.Input.Keyboard.KeyCodes.D,
+    ]);
+
     this.rightCtrlPressed = false;
     this.onKeyDown = (event) => {
       if (!event.repeat && event.code === 'ControlRight') {
@@ -736,13 +741,76 @@ export class MainScene extends Phaser.Scene {
     this.players.blue.controls = this.arrowControls;
   }
 
+  _focusGameCanvas() {
+    const canvas = this.game?.canvas;
+    if (!canvas) return;
+    canvas.tabIndex = 0;
+    if (document.activeElement && document.activeElement !== canvas) {
+      document.activeElement.blur();
+    }
+    canvas.focus();
+  }
+
+  _openLivePlay() {
+    this._roundIntroActive = false;
+    this.roundGate.setLive();
+    this._focusGameCanvas();
+    this.announcer?.showStatus('MAKE YOUR MOVE!');
+    if (this.isNetworkMatch) {
+      this._createNetworkTouchControls();
+    } else {
+      this.touchControlsRed?.destroy?.();
+      this.touchControlsBlue?.destroy?.();
+      this.touchControlsRed  = createTouchControls(this, this.players.red);
+      this.touchControlsBlue = createTouchControls(this, this.players.blue);
+    }
+  }
+
+  // Network countdown is server-driven so "GO!" and input open on the same beat.
+  _handleServerCountdown(value) {
+    if (!this.localPlayerId) return;
+
+    if (value === 3) {
+      if (this._roundIntroActive) return;
+      if (import.meta.env.DEV) console.log('[net] countdown', value);
+      this.audio?.initContext?.();
+      this.uiOverlay?.clearOverlay();
+      this._roundIntroActive = true;
+      this.roundGate.setCountdown();
+      this.hud?.clearMessage();
+      this.hideWinVignette();
+      this.audio?.playRoundStart?.();
+      const showLabels = this._isFirstRound;
+      this._isFirstRound = false;
+      this.intro.clear?.();
+      this.intro.showRib?.({ players: this.players, showLabels });
+      return;
+    }
+
+    if (value === 2) {
+      this.intro.showBit?.();
+      return;
+    }
+
+    if (value === 1) {
+      // Visual gap between BIT! and GO!; no extra pulse needed.
+      return;
+    }
+
+    if (value === 'GO') {
+      this.intro.showGo?.();
+      this._openLivePlay();
+    }
+  }
+
   startRoundIntro() {
+    // Local-only timed intro. Network mode uses _handleServerCountdown instead.
     this._roundIntroActive = true;
     this.roundGate.setCountdown();
     this.hud?.clearMessage();
     this.hideWinVignette();
 
-    this.audio?.playRoundStart?.();   // ← directly, no delayedCall
+    this.audio?.playRoundStart?.();
 
     const showLabels = this._isFirstRound;
     this._isFirstRound = false;
@@ -750,18 +818,7 @@ export class MainScene extends Phaser.Scene {
     this.intro.playRoundIntro({
       players: this.players,
       showLabels,
-      onComplete: () => {
-        this._roundIntroActive = false;
-        this.roundGate.setLive();
-        if (this.isNetworkMatch) {
-          this._createNetworkTouchControls();
-        } else {
-          this.touchControlsRed?.destroy?.();
-          this.touchControlsBlue?.destroy?.();
-          this.touchControlsRed  = createTouchControls(this, this.players.red);
-          this.touchControlsBlue = createTouchControls(this, this.players.blue);
-        }
-      },
+      onComplete: () => this._openLivePlay(),
     });
   }
 
@@ -1240,13 +1297,17 @@ export class MainScene extends Phaser.Scene {
 
     // 5. Jump the gate to the snapshot phase and restore input/D-pad.
     if (msg.phase === 'scorePause') {
-      // Frozen until the server's next countdown:3 runs startRoundIntro (which
+      // Frozen until the server's next countdown:3 drives the intro (and
       // recreates the D-pad). Nothing to spawn now.
       this.roundGate.setScorePause();
     } else if (msg.phase === 'countdown') {
-      // Drive the intro so input + D-pad come up; onCountdown is guarded so a
-      // trailing countdown:3 won't double-fire it.
-      if (!this._roundIntroActive) this.startRoundIntro();
+      // Stay on the server-driven intro path — do NOT run the local timed intro.
+      this._roundIntroActive = true;
+      this.roundGate.setCountdown();
+      const step = msg.timing?.countdownStep;
+      if (step === 3) this.intro.showRib?.({ players: this.players, showLabels: false });
+      else if (step === 2) this.intro.showBit?.();
+      else if (step === 1) { /* wait for GO */ }
     } else {
       // live (or any unexpected value) → resume play immediately.
       this.roundGate.setLive();
@@ -1278,7 +1339,7 @@ export class MainScene extends Phaser.Scene {
       }
       this.uiOverlay.showGameOver({
         winnerId,
-        seriesScoreText: `SERIES ${this.seriesWins.red} - ${this.seriesWins.blue} (BO${this.bestOf})`,
+        seriesScoreText: `SERIES ${this.seriesWins.red} - ${this.seriesWins.blue} (BEST OF ${this.bestOf})`,
         onRestart: () => {
           if (this.isNetworkMatch) {
             // Signal ready; server restarts both clients when both players confirm
@@ -1288,6 +1349,67 @@ export class MainScene extends Phaser.Scene {
           }
         },
       });
+    });
+  }
+
+  async _showTitleWithRoomLookup() {
+    let lockedBestOf = false;
+    let hostLockedMessage = null;
+    let bestOf = this.bestOf;
+
+    if (this._hadRoomParam && this._pendingRoom) {
+      const info = await fetchRoomStatus(this._pendingRoom);
+      if (info?.exists) {
+        const midMatch = info.phase === 'live'
+          || info.phase === 'countdown'
+          || info.phase === 'scorePause';
+        if (midMatch && !info.full) {
+          // Mid-series reload: skip title and use the existing resync path.
+          this.bestOf = normalizeBestOf(info.bestOf ?? bestOf);
+          this.winsToTakeSeries = Math.ceil(this.bestOf / 2);
+          this._pendingBestOf = this.bestOf;
+          this._applySeriesState({
+            bestOf: this.bestOf,
+            winsToTakeSeries: this.winsToTakeSeries,
+            wins: this.seriesWins,
+          });
+          this._connectNetwork();
+          return;
+        }
+
+        bestOf = normalizeBestOf(info.bestOf ?? bestOf);
+        this.bestOf = bestOf;
+        this.winsToTakeSeries = Math.ceil(this.bestOf / 2);
+        this._pendingBestOf = this.bestOf;
+        this._applySeriesState({
+          bestOf: this.bestOf,
+          winsToTakeSeries: this.winsToTakeSeries,
+          wins: this.seriesWins,
+        });
+        lockedBestOf = true;
+        hostLockedMessage = `Room set to Best of ${bestOf} by host`;
+      }
+    }
+
+    this.uiOverlay.showTitleScreen({
+      onStart: (nextBestOf) => {
+        this.bestOf = normalizeBestOf(nextBestOf ?? this.bestOf);
+        this.winsToTakeSeries = Math.ceil(this.bestOf / 2);
+        this._pendingBestOf = this.bestOf;
+        this._applySeriesState({
+          bestOf: this.bestOf,
+          winsToTakeSeries: this.winsToTakeSeries,
+          wins: { red: 0, blue: 0 },
+        });
+        this._focusGameCanvas();
+        this._connectNetwork();
+        // Network mode: intro deferred to server countdown. Local mode starts now.
+        if (!this._pendingRoom) this.startRoundIntro();
+      },
+      roomUrl: window.location.href,
+      bestOf,
+      lockedBestOf,
+      hostLockedMessage,
     });
   }
 
@@ -1322,6 +1444,13 @@ export class MainScene extends Phaser.Scene {
       wins: this.seriesWins,
       winsToTakeSeries: this.winsToTakeSeries,
     });
+
+    const goal = document.getElementById('series-goal');
+    if (goal) {
+      goal.textContent = this.bestOf <= 1
+        ? 'First to 3 captures wins the match.'
+        : `First to 3 captures wins a round. Win ${this.winsToTakeSeries} of ${this.bestOf} rounds to take the series.`;
+    }
   }
 
   _resetPadsToHome() {

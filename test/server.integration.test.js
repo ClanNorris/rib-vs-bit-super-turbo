@@ -7,7 +7,8 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
 import { WebSocket } from 'ws';
 import http from 'node:http';
-import { start, rooms, sweepDeadSockets } from '../server/index.js';
+import { start, rooms, sweepDeadSockets, normalizeBestOf } from '../server/index.js';
+import { normalizeBestOf as normalizeBestOfClient } from '../src/systems/network.js';
 
 let server, port;
 const DEV_ORIGIN = 'http://localhost:5173';
@@ -162,6 +163,107 @@ describe('health endpoint', () => {
   it('404s any other path', async () => {
     const { status } = await httpGet('/nope');
     expect(status).toBe(404);
+  });
+});
+
+// ── bestOf normalize + room status + host lock ───────────────────────────────
+describe('normalizeBestOf', () => {
+  it('passes 1/3/5 through and maps unknown values to 1 on server and client', () => {
+    for (const n of [1, 3, 5]) {
+      expect(normalizeBestOf(n)).toBe(n);
+      expect(normalizeBestOfClient(n)).toBe(n);
+    }
+    expect(normalizeBestOf(2)).toBe(1);
+    expect(normalizeBestOf(7)).toBe(1);
+    expect(normalizeBestOf('abc')).toBe(1);
+    expect(normalizeBestOfClient(2)).toBe(1);
+    expect(normalizeBestOfClient(7)).toBe(1);
+    expect(normalizeBestOfClient('abc')).toBe(1);
+  });
+});
+
+describe('GET /rooms/:id', () => {
+  it('reports unknown / existing / full rooms', async () => {
+    const missing = await httpGet('/rooms/noroom1');
+    expect(missing.status).toBe(200);
+    expect(JSON.parse(missing.body)).toMatchObject({
+      exists: false, playerCount: 0, full: false, phase: null,
+    });
+
+    const a = connect({ room: 'rmstat', prefer: undefined });
+    // append bestOf via raw URL — connect helper only does room/prefer; open then probe
+    await waitOpen(a.ws);
+    await delay(40);
+
+    const one = JSON.parse((await httpGet('/rooms/rmstat')).body);
+    expect(one.exists).toBe(true);
+    expect(one.playerCount).toBe(1);
+    expect(one.full).toBe(false);
+    expect(one.bestOf).toBe(1);
+
+    const b = connect({ room: 'rmstat' });
+    await waitOpen(b.ws);
+    await delay(60);
+
+    const full = JSON.parse((await httpGet('/rooms/rmstat')).body);
+    expect(full.playerCount).toBe(2);
+    expect(full.full).toBe(true);
+
+    a.ws.close();
+    b.ws.close();
+  });
+});
+
+describe('host bestOf locks the room', () => {
+  it('host bestOf=5 wins over a joiner requesting bestOf=1', async () => {
+    const host = new WebSocket(`ws://127.0.0.1:${port}/?room=bofive&bestOf=5`, {
+      headers: { origin: DEV_ORIGIN },
+    });
+    const hostMsgs = [];
+    host.on('message', (d) => { try { hostMsgs.push(JSON.parse(d)); } catch {} });
+    await waitOpen(host);
+    await delay(40);
+
+    const guest = new WebSocket(`ws://127.0.0.1:${port}/?room=bofive&bestOf=1`, {
+      headers: { origin: DEV_ORIGIN },
+    });
+    const guestMsgs = [];
+    guest.on('message', (d) => { try { guestMsgs.push(JSON.parse(d)); } catch {} });
+    await waitOpen(guest);
+    await delay(80);
+
+    const start = hostMsgs.find((m) => m.type === 'gameStart')
+      || guestMsgs.find((m) => m.type === 'gameStart');
+    expect(start?.series?.bestOf).toBe(5);
+    expect(rooms.get('bofive')?.bestOf).toBe(5);
+
+    const joinedGuest = guestMsgs.find((m) => m.type === 'joined');
+    expect(joinedGuest?.series?.bestOf).toBe(5);
+
+    host.close();
+    guest.close();
+  });
+});
+
+describe('room full still rejects a third client', () => {
+  it('returns Room is full error and close code 1008', async () => {
+    const a = connect({ room: 'fullrm' });
+    await waitOpen(a.ws);
+    const b = connect({ room: 'fullrm' });
+    await waitOpen(b.ws);
+    await delay(50);
+
+    const c = connect({ room: 'fullrm' });
+    const close = waitClose(c.ws);
+    await waitOpen(c.ws).catch(() => {});
+    await delay(80);
+    const err = c.messages.find((m) => m.type === 'error');
+    expect(err?.message).toBe('Room is full');
+    const { code } = await close;
+    expect(code).toBe(1008);
+
+    a.ws.close();
+    b.ws.close();
   });
 });
 

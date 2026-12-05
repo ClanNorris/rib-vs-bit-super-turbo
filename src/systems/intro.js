@@ -4,6 +4,8 @@ export function createIntroSystem(scene, { audio, announcer } = {}) {
   const managedObjects = new Set();
   const activeTimers = new Set();
   let destroyed = false;
+  let ribLabel = null;
+  let bitLabel = null;
 
   function track(gameObject) {
     if (!gameObject) return gameObject;
@@ -44,6 +46,8 @@ export function createIntroSystem(scene, { audio, announcer } = {}) {
   function clear() {
     clearTimers();
     clearObjects();
+    ribLabel = null;
+    bitLabel = null;
   }
 
   function pulseText(text, color, options = {}) {
@@ -105,43 +109,66 @@ export function createIntroSystem(scene, { audio, announcer } = {}) {
     );
   }
 
+  function fadePlayerLabels() {
+    const activeLabel = ribLabel?.active ? ribLabel : bitLabel?.active ? bitLabel : null;
+    if (!activeLabel) return;
+    scene.tweens.add({
+      targets: activeLabel,
+      alpha: 0,
+      duration: 400,
+      onComplete: () => {
+        if (activeLabel.active) activeLabel.destroy();
+      },
+    });
+  }
+
+  /** Server-driven step: countdown value 3. */
+  function showRib({ players, showLabels } = {}) {
+    pulseText('RIB!', '#ef4444');
+    if (players && showLabels && scene.localPlayerId) {
+      if (scene.localPlayerId === 'red') {
+        ribLabel = createPlayerLabel(players.red);
+      } else {
+        bitLabel = createPlayerLabel(players.blue);
+      }
+    }
+  }
+
+  /** Server-driven step: countdown value 2. */
+  function showBit() {
+    pulseText('BIT!', '#3b82f6');
+  }
+
+  /** Server-driven step: countdown value 'GO' — visual only; caller opens live. */
+  function showGo() {
+    pulseText('GO!', '#facc15');
+    scene.cameras.main.shake(150, 0.005);
+    fadePlayerLabels();
+  }
+
+  /**
+   * Local-mode timed intro (no server countdown). Network mode should drive
+   * showRib / showBit / showGo from server countdown messages instead so "GO!"
+   * lands on the same beat as input opening.
+   */
   function playRoundIntro({ onComplete, players, showLabels } = {}) {
     clear();
 
-    let ribLabel, bitLabel;
-
     addTimer(0, () => {
-      pulseText('RIB!', '#ef4444');
-      if (players && showLabels && scene.localPlayerId) {
-        if (scene.localPlayerId === 'red') {
-          ribLabel = createPlayerLabel(players.red);
-        } else {
-          bitLabel = createPlayerLabel(players.blue);
-        }
-      }
+      showRib({ players, showLabels });
     });
 
     addTimer(800, () => {
-      pulseText('BIT!', '#3b82f6');
+      showBit();
     });
 
     addTimer(1600, () => {
-      pulseText('GO!', '#facc15');
-      scene.cameras.main.shake(150, 0.005);
-      const activeLabel = ribLabel?.active ? ribLabel : bitLabel?.active ? bitLabel : null;
-      if (activeLabel) {
-        scene.tweens.add({
-          targets: activeLabel,
-          alpha: 0,
-          duration: 400,
-          onComplete: () => {
-            if (activeLabel.active) activeLabel.destroy();
-          },
-        });
-      }
+      showGo();
     });
 
-    addTimer(2400, () => {
+    addTimer(1600, () => {
+      // Local mode: open input with GO (no 800ms lag). Network mode ignores this
+      // path and opens on the server's GO message instead.
       announcer?.showStatus('MAKE YOUR MOVE!');
       onComplete?.();
     });
@@ -154,6 +181,9 @@ export function createIntroSystem(scene, { audio, announcer } = {}) {
 
   return {
     playRoundIntro,
+    showRib,
+    showBit,
+    showGo,
     clear,
     destroy,
   };

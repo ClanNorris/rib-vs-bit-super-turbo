@@ -75,6 +75,11 @@ export function createHudSystem(scene, options = {}) {
     continueNumber.setX(startX + continueHeadline.width + gap);
   }
 
+  function seriesLabelText() {
+    if (currentBestOf <= 1) return 'RACE TO 3';
+    return `SERIES BO${currentBestOf} ${currentSeriesWins.red}-${currentSeriesWins.blue}`;
+  }
+
   function create() {
     if (destroyed) return;
 
@@ -103,8 +108,8 @@ export function createHudSystem(scene, options = {}) {
     centerPanelY = hudCenterY - 3;
     centerPanelWidth = 208;
     centerPanel = createPanel(centerX, centerPanelY, centerPanelWidth, centerPanelHeight, 0x0b1220, 0.86);
-	
-	if (centerPanel.postFX?.addGradient) {
+
+    if (centerPanel.postFX?.addGradient) {
       centerPanel.postFX.addGradient(
         0xffffff, 0xffffff,
         0x1e293b, 0x020617,
@@ -144,11 +149,17 @@ export function createHudSystem(scene, options = {}) {
     const centerAccent = track(scene.add.rectangle(centerX, centerPanelY - 22, centerPanelWidth, 3, 0xfacc15, 1));
     const bitAccent = track(scene.add.rectangle(rightX, hudCenterY - 18, 168, 3, 0x3b82f6, 1));
 
-    arenaText = createLabel(centerX, hudRowTop + 10, 'FROGWAY ARENA', {
+    // Free slot formerly occupied by "FROGWAY ARENA" — series score must stay
+    // fully visible inside the HUD row (not clipped under #app overflow).
+    seriesText = createLabel(centerX, hudRowTop + 10, seriesLabelText(), {
       fontSize: '12px',
-      color: '#cbd5e1',
-      letterSpacing: 1.3,
+      color: '#93c5fd',
+      letterSpacing: 1.1,
+      stroke: '#0f172a',
+      strokeThickness: 3,
     });
+
+    arenaText = null;
 
     leftNameText = createLabel(leftX, hudCenterY - 9, 'RIB', {
       fontSize: '11px',
@@ -180,11 +191,6 @@ export function createHudSystem(scene, options = {}) {
       fontSize: '12px',
       color: '#facc15',
       letterSpacing: 1.1,
-    });
-    seriesText = createLabel(centerX, centerPanelY + 21, 'SERIES BO1 0-0', {
-      fontSize: '9px',
-      color: '#93c5fd',
-      letterSpacing: 0.8,
     });
 
     messageText = createLabel(centerX, centerPanelY - 10, '', {
@@ -249,13 +255,12 @@ export function createHudSystem(scene, options = {}) {
       ribAccent,
       centerAccent,
       bitAccent,
-      arenaText,
+      seriesText,
       leftNameText,
       rightNameText,
       leftScoreText,
       rightScoreText,
       centerLabelText,
-      seriesText,
       messageText,
       centerScoreText,
     ].forEach((obj) => container.add(obj));
@@ -282,6 +287,12 @@ export function createHudSystem(scene, options = {}) {
           centerIdleSheen.x = centerX - centerPanelWidth / 2 - 28;
         }
       },
+    });
+
+    updateSeries({
+      bestOf: currentBestOf,
+      wins: currentSeriesWins,
+      winsToTakeSeries: currentWinsToTakeSeries,
     });
   }
 
@@ -321,7 +332,7 @@ export function createHudSystem(scene, options = {}) {
       return;
     }
 
-    centerLabelText.setText(`ROUND: FIRST TO ${winScore}`);
+    centerLabelText.setText(`FIRST TO ${winScore}`);
     centerLabelText.setColor('#facc15');
   }
 
@@ -333,7 +344,8 @@ export function createHudSystem(scene, options = {}) {
       blue: wins.blue ?? currentSeriesWins.blue ?? 0,
     };
     if (!seriesText) return;
-    seriesText.setText(`SERIES BO${currentBestOf} ${currentSeriesWins.red}-${currentSeriesWins.blue}`);
+    seriesText.setText(seriesLabelText());
+    seriesText.setColor(currentBestOf <= 1 ? '#facc15' : '#93c5fd');
   }
 
   function showMessage(text) {
@@ -358,7 +370,7 @@ export function createHudSystem(scene, options = {}) {
   function pulseCenter(scale = 1.07, duration = 150) {
     if (destroyed || !centerPanel) return;
 
-    const targets = [centerPanel, centerIdleGlow, centerScoreText, centerLabelText, messageText].filter(Boolean);
+    const targets = [centerPanel, centerIdleGlow, centerScoreText, centerLabelText, messageText, seriesText].filter(Boolean);
     scene.tweens.killTweensOf(targets);
     targets.forEach((target) => target.setScale(1));
 

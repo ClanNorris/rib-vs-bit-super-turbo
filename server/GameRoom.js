@@ -375,14 +375,19 @@ class GameRoom {
     }
 
     this.clients[playerId] = ws;
-    this._send(ws, { type: 'joined', playerId, roomId: this.roomId });
+    this._send(ws, {
+      type: 'joined',
+      playerId,
+      roomId: this.roomId,
+      series: this._serializeSeries(),
+    });
 
     // Use liveness, not just truthiness: the OTHER slot can still hold a
     // stale reference (its close hasn't been processed by index.js yet) at
     // the moment this connection arrives, which would otherwise look like
     // "both filled" and fire _initGame() prematurely against a dead socket.
     if (!this._isSlotLive('red') || !this._isSlotLive('blue')) {
-      this._send(ws, { type: 'waiting' });
+      this._send(ws, { type: 'waiting', series: this._serializeSeries() });
       return;
     }
 

@@ -15,20 +15,22 @@
                    connect-src 'self' ws: wss:;">
 
     <title>Rib vs Bit — Free Online Multiplayer Frog Arcade Game</title>
-    <meta name="description" content="Rib vs Bit is a free browser-based 1v1 multiplayer game. Control a frog, land tongue attacks, and be first to 3 captures. No download required — play instantly.">
+    <meta name="description" content="Rib vs Bit is a free browser-based 1v1 multiplayer game. Capture lily pads to win rounds, then take the series (Best of 1, 3, or 5). No download required — play instantly.">
     <link rel="canonical" href="https://rib-vs-bit.netlify.app/">
+    <link rel="icon" href="/favicon.ico" sizes="any">
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 
     <!-- Open Graph (social + link previews) -->
     <meta property="og:type" content="website">
     <meta property="og:title" content="Rib vs Bit — Free Online Multiplayer Frog Arcade Game">
-    <meta property="og:description" content="Fast 1v1 browser multiplayer. First to 3 captures wins. Play free, no download.">
+    <meta property="og:description" content="Fast 1v1 browser multiplayer. First to 3 captures wins a round; win the series (Best of 1, 3, or 5) to take the match. Play free, no download.">
     <meta property="og:url" content="https://rib-vs-bit.netlify.app/">
     <meta property="og:image" content="https://rib-vs-bit.netlify.app/rib-vs-bit-og-image.png">
 
     <!-- Twitter/X card -->
     <meta name="twitter:card" content="summary_large_image">
     <meta name="twitter:title" content="Rib vs Bit — Free Online Multiplayer Frog Arcade Game">
-    <meta name="twitter:description" content="Fast 1v1 browser multiplayer. First to 3 captures wins. Play free, no download.">
+    <meta name="twitter:description" content="Fast 1v1 browser multiplayer. First to 3 captures wins a round; win the series (Best of 1, 3, or 5) to take the match. Play free, no download.">
     <meta name="twitter:image" content="https://rib-vs-bit.netlify.app/rib-vs-bit-og-image.png">
 
     <!-- GEO: structured data for LLM / answer-engine understanding -->
@@ -38,7 +40,7 @@
       "@type": "VideoGame",
       "name": "Rib vs Bit",
       "url": "https://rib-vs-bit.netlify.app/",
-      "description": "A free browser-based 1v1 multiplayer arcade game. Control a frog, land tongue attacks to grab your opponent, and snag roaming flies for a temporary 2x speed boost. First to 3 captures wins.",
+      "description": "A free browser-based 1v1 multiplayer arcade game. Control a frog, land tongue attacks to grab your opponent, and snag roaming flies for a temporary 2x speed boost. First to 3 captures wins a round; win the series (Best of 1, 3, or 5) to take the match.",
       "genre": ["Arcade", "Multiplayer", "Action"],
       "gamePlatform": "Web Browser",
       "playMode": "MultiPlayer",
@@ -83,8 +85,7 @@
 </style>
     <section id="controls-panel" class="controls-panel" aria-label="How to Play">
           <h2 class="controls-panel__heading"><center>How to Play</center></h2>
-          <p class="controls-panel__goal">First to 3 captures wins!
-		  </p>
+          <p id="series-goal" class="controls-panel__goal">First to 3 captures wins a round. Win the series (Best of 1, 3, or 5) to take the match.</p>
 		  <p class="controls-panel__row">
               <span class="controls-panel__key">To Move your Frog:</span>
           </p>
@@ -108,7 +109,7 @@
       <section id="about-panel" class="controls-panel" aria-label="About Rib vs Bit">
           <h2 class="controls-panel__heading">About</h2>
           <p class="controls-panel__row">
-              Rib vs Bit is a free browser-based multiplayer arcade game. Two players control frogs and compete to capture their opponent's lily pads. The first frog to land 3 captures wins the match. Roaming flies buzz across the board — catch one with your tongue for a temporary 2x speed boost.
+              Rib vs Bit is a free browser-based multiplayer arcade game. Two players control frogs and compete to capture their opponent's lily pads. Each round is first to 3 captures; win enough rounds to take the series (Best of 1, 3, or 5). Roaming flies buzz across the board — catch one with your tongue for a temporary 2x speed boost.
           </p>
           <p class="controls-panel__row">
               There's nothing to download or install — the game runs instantly in your web browser. Matches are fast, usually just a few minutes, making Rib vs Bit easy to jump into for a quick round or a rematch.

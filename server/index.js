@@ -6,6 +6,7 @@ const http                = require('http');
 const { WebSocketServer } = require('ws');
 const { URL }             = require('url');
 const { GameRoom }        = require('./GameRoom');
+const gameData            = require('./shared/gameData.json');
 
 const PORT = Number(process.env.PORT) || 3001;
 
@@ -17,7 +18,7 @@ const RATE_BURST   = 30;                // per-socket token-bucket capacity
 const ROOM_ID_RE   = /^[a-z0-9]{1,12}$/i; // client mints 6-char lowercase alnum (generateRoomId)
 const MAX_QUEUE    = 8;                 // (mirrors GameRoom.queueInput's own cap; kept here for docs)
 const HEARTBEAT_MS = 30_000;
-const BEST_OF_OPTIONS = new Set([1, 3, 5, 7]);
+const BEST_OF_OPTIONS = new Set(gameData.series?.bestOfOptions ?? [1, 3, 5]);
 
 // ── Origin allowlist ───────────────────────────────────────────────────────
 // Browsers don't enforce same-origin on WebSockets, so the server is the only
@@ -50,6 +51,28 @@ function normalizeBestOf(value) {
   const parsed = Number(value);
   if (!Number.isInteger(parsed)) return 1;
   return BEST_OF_OPTIONS.has(parsed) ? parsed : 1;
+}
+
+function countLivePlayers(room) {
+  let n = 0;
+  if (room.clients.red && room.clients.red.readyState === 1) n += 1;
+  if (room.clients.blue && room.clients.blue.readyState === 1) n += 1;
+  return n;
+}
+
+function roomStatusPayload(roomId) {
+  const room = rooms.get(roomId);
+  if (!room) {
+    return { exists: false, bestOf: null, playerCount: 0, full: false, phase: null };
+  }
+  const playerCount = countLivePlayers(room);
+  return {
+    exists: true,
+    bestOf: room.bestOf,
+    playerCount,
+    full: playerCount >= 2,
+    phase: room.phase,
+  };
 }
 
 // roomId (string) → GameRoom
@@ -290,7 +313,23 @@ function handleConnection(ws, req) {
 // test does not bind a port.
 function start(port = PORT) {
   const httpServer = http.createServer((req, res) => {
-    if (req.method === 'GET' && req.url === '/health') {
+    const origin = req.headers.origin;
+    // Mirror the WS origin gate for browser fetches. Missing Origin is allowed
+    // for same-origin / Vite-proxy / health probes (non-browser tooling).
+    if (origin && !isAllowedOrigin(origin)) {
+      res.writeHead(403, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'bad origin' }));
+      return;
+    }
+
+    let pathname = '/';
+    try {
+      pathname = new URL(req.url, `http://localhost:${PORT}`).pathname;
+    } catch {
+      pathname = req.url?.split('?')[0] || '/';
+    }
+
+    if (req.method === 'GET' && pathname === '/health') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
         status: 'ok',
@@ -300,6 +339,22 @@ function start(port = PORT) {
       }));
       return;
     }
+
+    // Pre-connect room lookup for the title screen (do NOT open a WS — that
+    // would lock bestOf before Start). Path: /rooms/:id
+    const roomMatch = pathname.match(/^\/rooms\/([a-z0-9]{1,12})$/i);
+    if (req.method === 'GET' && roomMatch) {
+      const roomId = roomMatch[1];
+      if (!isValidRoomId(roomId)) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Invalid room code' }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(roomStatusPayload(roomId)));
+      return;
+    }
+
     res.writeHead(404);
     res.end();
   });
@@ -349,4 +404,13 @@ if (require.main === module) {
   start();
 }
 
-module.exports = { start, rooms, isAllowedOrigin, isValidRoomId, sweepDeadSockets };
+module.exports = {
+  start,
+  rooms,
+  isAllowedOrigin,
+  isValidRoomId,
+  sweepDeadSockets,
+  normalizeBestOf,
+  BEST_OF_OPTIONS,
+  roomStatusPayload,
+};

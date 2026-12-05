@@ -1,5 +1,18 @@
 // src/systems/network.js — client WebSocket wrapper for authoritative server
 
+import gameData from '../../server/shared/gameData.json';
+
+export const BEST_OF_OPTIONS = Object.freeze(
+  [...(gameData.series?.bestOfOptions ?? [1, 3, 5])]
+);
+
+/** Normalize a bestOf value against the shared option list. Unknown → 1. */
+export function normalizeBestOf(value) {
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed)) return 1;
+  return BEST_OF_OPTIONS.includes(parsed) ? parsed : 1;
+}
+
 /**
  * createNetworkSystem(options)
  *
@@ -184,10 +197,10 @@ export function createNetworkSystem(options = {}) {
     switch (msg.type) {
       case 'joined':
         _playerId = msg.playerId;
-        onJoined?.(msg.playerId, msg.roomId);
+        onJoined?.(msg.playerId, msg.roomId, msg.series);
         break;
       case 'waiting':
-        onWaiting?.();
+        onWaiting?.(msg.series);
         break;
       case 'gameStart':
         onGameStart?.(msg.lanePlan);
@@ -314,23 +327,36 @@ export function generateRoomId() {
  * Returns the room ID to use for this session.
  * If `?room=` is already in the URL, that ID is kept (joining an existing room);
  * otherwise a new 6-character ID is generated. Also preserves/normalizes the
- * optional `bestOf` query parameter.
+ * optional `bestOf` query parameter against the shared bestOfOptions list.
  */
 export function resolveRoomConfig() {
   const params = new URLSearchParams(window.location.search);
   const existing = params.get('room');
   const roomId = existing || generateRoomId();
-  const bestOfRaw = Number(params.get('bestOf'));
-  const allowed = new Set([1, 3, 5, 7]);
-  const bestOf = allowed.has(bestOfRaw) ? bestOfRaw : 1;
+  const bestOf = normalizeBestOf(params.get('bestOf'));
 
-  // Rewrite the query string to hold `room` and nothing else, so inherited
-  // tracking params (fbclid, utm_*, gclid, …) don't linger in the address bar
-  // or ride along when the player copies the URL to invite a friend.
+  // Rewrite the query string to hold `room` + normalized `bestOf` only, so
+  // inherited tracking params (fbclid, utm_*, gclid, …) don't linger.
   const url = new URL(window.location.href);
   url.search = '';
   url.searchParams.set('room', roomId);
   url.searchParams.set('bestOf', String(bestOf));
   history.replaceState(null, '', url.toString());
-  return { roomId, bestOf };
+  return { roomId, bestOf, hadRoomParam: Boolean(existing) };
+}
+
+/**
+ * Pre-connect room status lookup (HTTP). Never opens a WebSocket — that would
+ * lock bestOf before Start. Returns { exists, bestOf, playerCount, full, phase }.
+ */
+export async function fetchRoomStatus(roomId) {
+  try {
+    const res = await fetch(`/rooms/${encodeURIComponent(roomId)}`);
+    if (!res.ok) {
+      return { exists: false, bestOf: null, playerCount: 0, full: false, phase: null };
+    }
+    return await res.json();
+  } catch {
+    return { exists: false, bestOf: null, playerCount: 0, full: false, phase: null };
+  }
 }

@@ -359,6 +359,87 @@ describe('GameRoom tick pipeline', () => {
       expect(room.pads.red.every((x) => x.active)).toBe(true);
       expect(red.lastOfType('roundReset').fullReset).toBe(true);
     });
+
+    it('in best-of-3, a second round win for the same player ends the series 2-0', () => {
+      const { room, red } = liveRoom();
+      room.bestOf = 3;
+      room.winsToTakeSeries = 2;
+      room.matchWins = { red: 1, blue: 0 };
+      room._resetPads();
+
+      const p = room.players.red;
+      p.state = PLAYER_STATES.ALIVE;
+      p.score = WIN_SCORE - 1;
+      const pad = room.pads.blue[0];
+      p.row = pad.row; p.col = pad.col;
+
+      room._checkScoring(Date.now());
+      expect(room.phase).toBe('gameOver');
+      expect(room.matchWins.red).toBe(2);
+      const over = red.lastOfType('gameOver');
+      expect(over.winnerId).toBe('red');
+      expect(over.series.bestOf).toBe(3);
+      expect(over.series.wins).toEqual({ red: 2, blue: 0 });
+    });
+
+    it('in best-of-1, the first round win ends the match', () => {
+      const { room, red } = liveRoom();
+      room.bestOf = 1;
+      room.winsToTakeSeries = 1;
+      room.matchWins = { red: 0, blue: 0 };
+      room._resetPads();
+
+      const p = room.players.red;
+      p.state = PLAYER_STATES.ALIVE;
+      p.score = WIN_SCORE - 1;
+      const pad = room.pads.blue[0];
+      p.row = pad.row; p.col = pad.col;
+
+      room._checkScoring(Date.now());
+      expect(room.phase).toBe('gameOver');
+      expect(room.matchWins.red).toBe(1);
+      expect(red.lastOfType('gameOver').series.bestOf).toBe(1);
+    });
+
+    it('rematch _initGame resets matchWins but keeps bestOf, and gameStart includes series', () => {
+      const { room, red } = liveRoom();
+      room.bestOf = 5;
+      room.winsToTakeSeries = 3;
+      room.matchWins = { red: 2, blue: 1 };
+      red.sent.length = 0;
+
+      room._initGame();
+
+      expect(room.bestOf).toBe(5);
+      expect(room.winsToTakeSeries).toBe(3);
+      expect(room.matchWins).toEqual({ red: 0, blue: 0 });
+      const start = red.lastOfType('gameStart');
+      expect(start.series).toEqual({
+        bestOf: 5,
+        winsToTakeSeries: 3,
+        wins: { red: 0, blue: 0 },
+      });
+      room._stopTick();
+    });
+  });
+
+  describe('series payloads on join', () => {
+    it('joined, waiting, and gameStart all include series', () => {
+      const room = new GameRoom('series', { bestOf: 3, onRequestContinueGrace: () => {} });
+      const a = makeSocket();
+      const b = makeSocket();
+
+      room.addClient(a, 'red');
+      expect(a.lastOfType('joined').series.bestOf).toBe(3);
+      expect(a.lastOfType('waiting').series.bestOf).toBe(3);
+
+      room.addClient(b, 'blue');
+      expect(a.lastOfType('gameStart').series.bestOf).toBe(3);
+      expect(b.lastOfType('gameStart').series.bestOf).toBe(3);
+      expect(b.lastOfType('joined').series.bestOf).toBe(3);
+
+      room.destroy();
+    });
   });
 
   // ── Fairness: tick-parity resolution (P7 / L-1) ──────────────────────────────

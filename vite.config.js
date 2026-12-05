@@ -10,6 +10,12 @@ export default defineConfig({
         ws: true,
         rewriteWsOrigin: true,
       },
+      '/rooms': {
+        target: 'http://localhost:3001',
+      },
+      '/health': {
+        target: 'http://localhost:3001',
+      },
     },
   },
 })
