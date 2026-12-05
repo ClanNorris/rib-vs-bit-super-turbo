@@ -37,7 +37,7 @@ import { createDebugOverlaySystem } from '../systems/debugOverlay';
 import { createPauseOverlaySystem } from '../systems/pauseOverlay';
 import { createRoundGateSystem } from '../systems/roundGate';
 import { createTouchControls } from '../systems/touchControls';
-import { createNetworkSystem, resolveRoomId } from '../systems/network';
+import { createNetworkSystem, resolveRoomConfig } from '../systems/network';
 import { dirVector, clamp } from '../systems/helpers';
 
 export class MainScene extends Phaser.Scene {
@@ -54,6 +54,9 @@ export class MainScene extends Phaser.Scene {
     this.onKeyDown = null;
     this.winVignette = null;
     this.lanePlanDebugSummary = '';
+    this.bestOf = 1;
+    this.seriesWins = { red: 0, blue: 0 };
+    this.winsToTakeSeries = 1;
   }
 
   init(data = {}) {
@@ -280,6 +283,13 @@ export class MainScene extends Phaser.Scene {
         this._applyServerLanePlan(lanePlan);
         // Intro fires on countdown:3 so AudioContext has a chance to resume first
       },
+      onSeriesUpdate: (seriesMsg) => {
+        this._applySeriesState(seriesMsg);
+        if (seriesMsg.roundWinnerId) {
+          const winnerName = seriesMsg.roundWinnerId === 'red' ? 'RIB' : 'BIT';
+          this.hud?.showMessage(`ROUND WINNER: ${winnerName}`);
+        }
+      },
       onCountdown: (value) => {
         // A mid-countdown rejoin is driven by the resync path, not here, so
         // guard against a double intro if both a stray countdown:3 and a
@@ -312,10 +322,11 @@ export class MainScene extends Phaser.Scene {
           this.audio?.playCrash?.();
         }
       },
-      onGameOver: (winnerId) => {
+      onGameOver: (winnerId, series) => {
         // Clear any lingering "Continue?" countdown banner (e.g. from the
         // mid-match forfeit window) before the win screen takes over.
         this.hud?.clearDisconnectCountdown();
+        this._applySeriesState(series);
         const scoreState = {
           red:  this.players.red.score,
           blue: this.players.blue.score,
@@ -340,10 +351,15 @@ export class MainScene extends Phaser.Scene {
         this.actionEffects?.truncateTongue?.(attackerId, hitCol, hitRow, pullCol, pullRow);
         this.abilities.applyTongueHit(attacker, defender, pullCol, pullRow, attackerFacing);
       },
-      onRoundReset: () => {
+      onRoundReset: (payload) => {
+        if (payload?.fullReset) {
+          this._resetPadsToHome();
+          this.players.red.score = 0;
+          this.players.blue.score = 0;
+          this.scoring?.updateScoreText();
+        }
         this.resetRound(false);
-        // Pads are NOT restored here — they accumulate captured within a match,
-        // matching local-mode behaviour. Full reset happens on scene.restart().
+        // Standard round resets keep pad state; fullReset (best-of series) restores pads.
       },
       onRestart: () => {
         // Rematch: reconnect requesting the same color so players don't silently
@@ -416,9 +432,18 @@ export class MainScene extends Phaser.Scene {
         if (import.meta.env.DEV) console.log('[net] disconnected (intentional)');
       },
     });
-    const room = resolveRoomId();
+    const roomConfig = resolveRoomConfig();
+    const room = roomConfig.roomId;
+    this.bestOf = roomConfig.bestOf;
+    this.winsToTakeSeries = Math.ceil(this.bestOf / 2);
+    this._applySeriesState({
+      bestOf: this.bestOf,
+      winsToTakeSeries: this.winsToTakeSeries,
+      wins: this.seriesWins,
+    });
     const roomUrl = window.location.href;
     this._pendingRoom = room;           // stash for _connectNetwork()
+    this._pendingBestOf = this.bestOf;  // stashed for initial connect only
     this._networkConnected = false;
 
 
@@ -456,7 +481,15 @@ export class MainScene extends Phaser.Scene {
     } else {
       this.roundGate.setMenu();
       this.uiOverlay.showTitleScreen({
-        onStart: () => {
+        onStart: (nextBestOf) => {
+          this.bestOf = nextBestOf ?? this.bestOf;
+          this.winsToTakeSeries = Math.ceil(this.bestOf / 2);
+          this._pendingBestOf = this.bestOf;
+          this._applySeriesState({
+            bestOf: this.bestOf,
+            winsToTakeSeries: this.winsToTakeSeries,
+            wins: { red: 0, blue: 0 },
+          });
           this._connectNetwork();
           // Network mode: intro deferred to onCountdown:3 (fires when opponent joins).
           // The "waiting for opponent" overlay covers the gap. Local mode has no
@@ -464,6 +497,7 @@ export class MainScene extends Phaser.Scene {
           if (!this._pendingRoom) this.startRoundIntro();
         },
         roomUrl,
+        bestOf: this.bestOf,
       });
     }
   }
@@ -1009,7 +1043,8 @@ export class MainScene extends Phaser.Scene {
     this._networkConnected = true;
     const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = import.meta.env.VITE_WS_URL || `${wsProtocol}//${window.location.host}/ws`;
-    this.network.connect(wsUrl, this._pendingRoom, this._preferColor);
+    this.network.connect(wsUrl, this._pendingRoom, this._preferColor, this._pendingBestOf);
+    this._pendingBestOf = null;
   }
 
   // Network mode: the server is the sole writer of `state` and position, so the
@@ -1041,6 +1076,8 @@ export class MainScene extends Phaser.Scene {
   }
 
   _applyServerTick(state) {
+    if (state.series) this._applySeriesState(state.series);
+
     // While disconnected/reconnecting the local world is stale (or being
     // rebuilt) — ignore ticks until the resync (or fresh gameStart) lands.
     if (this._awaitingResync) return;
@@ -1160,6 +1197,7 @@ export class MainScene extends Phaser.Scene {
   // locally-randomized world and rebuilds it from the server's authoritative
   // snapshot, then jumps the gate to the live phase so play continues.
   _applyServerResync(msg) {
+    if (msg.series) this._applySeriesState(msg.series);
     if (import.meta.env.DEV) console.log('[net] resync — resuming match in phase', msg.phase);
 
     // 1. Rebuild the world from the server's CURRENT lane plan (reuse the
@@ -1240,6 +1278,7 @@ export class MainScene extends Phaser.Scene {
       }
       this.uiOverlay.showGameOver({
         winnerId,
+        seriesScoreText: `SERIES ${this.seriesWins.red} - ${this.seriesWins.blue} (BO${this.bestOf})`,
         onRestart: () => {
           if (this.isNetworkMatch) {
             // Signal ready; server restarts both clients when both players confirm
@@ -1268,5 +1307,28 @@ export class MainScene extends Phaser.Scene {
 
   gridY(row) {
     return row * this.tileSize;
+  }
+
+  _applySeriesState(series) {
+    if (!series) return;
+    this.bestOf = series.bestOf ?? this.bestOf ?? 1;
+    this.winsToTakeSeries = series.winsToTakeSeries ?? Math.ceil(this.bestOf / 2);
+    this.seriesWins = {
+      red: series.wins?.red ?? this.seriesWins.red ?? 0,
+      blue: series.wins?.blue ?? this.seriesWins.blue ?? 0,
+    };
+    this.hud?.updateSeries?.({
+      bestOf: this.bestOf,
+      wins: this.seriesWins,
+      winsToTakeSeries: this.winsToTakeSeries,
+    });
+  }
+
+  _resetPadsToHome() {
+    for (const pad of [...(this.bluePads ?? []), ...(this.redPads ?? [])]) {
+      pad.activePad = true;
+      pad.x = pad._homeX ?? this.centerX(pad.col);
+      pad.y = pad._homeY ?? this.centerY(pad.row);
+    }
   }
 }

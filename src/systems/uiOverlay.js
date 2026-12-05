@@ -65,7 +65,7 @@ export function createUiOverlaySystem(scene) {
     return panel;
   }
 
-    function showTitleScreen({ onStart, roomUrl } = {}) {
+    function showTitleScreen({ onStart, roomUrl, bestOf = 1 } = {}) {
     clearOverlay();   // clean anything left from before
 
     const centerX = scene.scale.width / 2;
@@ -82,10 +82,13 @@ export function createUiOverlaySystem(scene) {
       .setScrollFactor(0)
       .setDepth(1000);
 
+    const bestOfOptions = [1, 3, 5];
+    let selectedBestOf = bestOfOptions.includes(bestOf) ? bestOf : 1;
+
     const startGame = () => {
       if (!onStart) return;
       scene.audio?.initContext?.();  // resume Phaser's AudioContext in the gesture
-      onStart();           // triggers RIB BIT GO animation + sound
+      onStart(selectedBestOf);           // triggers RIB BIT GO animation + sound
       clearOverlay();      // immediately removes this tapZone so it can't fire again
     };
 
@@ -134,12 +137,26 @@ export function createUiOverlaySystem(scene) {
       fontSize: '22px', color: '#cbd5e1', fontStyle: 'bold',
     });
 
-    createCenteredText(centerX, centerY + 100 + mobileOffset, 'FIRST TO 3 CAPTURES', {
+    const seriesText = createCenteredText(centerX, centerY + 100 + mobileOffset, `SERIES: BEST OF ${selectedBestOf}`, {
       fontSize: '16px', color: '#facc15', fontStyle: 'bold', letterSpacing: 1.5,
     });
 
+    const cycleBestOf = () => {
+      const index = bestOfOptions.indexOf(selectedBestOf);
+      const next = (index + 1) % bestOfOptions.length;
+      selectedBestOf = bestOfOptions[next];
+      seriesText.setText(`SERIES: BEST OF ${selectedBestOf}`);
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.set('bestOf', String(selectedBestOf));
+        history.replaceState(null, '', url.toString());
+      } catch {
+        // no-op for malformed environments
+      }
+    };
+
     const promptText = isMobileDevice ? 'TAP ANYWHERE TO START' : 'PRESS ANY KEY TO START';
-    const promptY = centerY + 144 + mobileOffset + (isMobileDevice ? mobileBottomOffset : desktopPromptOffset);
+    const promptY = centerY + 172 + mobileOffset + (isMobileDevice ? mobileBottomOffset : desktopPromptOffset);
 
     const promptBox = createTrackedRectangle(centerX, promptY, 292, 40, 0x111827, 0.95);
     promptBox.setStrokeStyle(1.5, 0xfacc15, 0.92);
@@ -150,13 +167,31 @@ export function createUiOverlaySystem(scene) {
 
     scene.tweens.add({ targets: [prompt, promptBox], alpha: 0.45, yoyo: true, repeat: -1, duration: 700 });
 
-    createCenteredText(centerX, centerY + 185 + mobileOffset + mobileBottomOffset, 'an 8-Bit Twist by Eric Norris', {
+    const bestOfHintY = centerY + 137 + mobileOffset + mobileBottomOffset;
+    createCenteredText(centerX - 94, bestOfHintY, 'BEST OF', {
+      fontSize: '11px', color: '#64748b', fontStyle: 'bold', letterSpacing: 2,
+    });
+    const bestOfPill = createTrackedRectangle(centerX + 10, bestOfHintY, 74, 24, 0x172554, 0.95);
+    bestOfPill.setStrokeStyle(1, 0x3b82f6, 0.7);
+    bestOfPill.setInteractive({ useHandCursor: true });
+    bestOfPill.setDepth(1001);
+    const bestOfPillText = createCenteredText(centerX + 10, bestOfHintY, `BO${selectedBestOf}`, {
+      fontSize: '12px', color: '#60a5fa', fontStyle: 'bold',
+    });
+    bestOfPillText.setDepth(1002);
+    bestOfPill.on('pointerdown', (pointer, localX, localY, event) => {
+      event.stopPropagation();
+      cycleBestOf();
+      bestOfPillText.setText(`BO${selectedBestOf}`);
+    });
+
+    createCenteredText(centerX, centerY + 212 + mobileOffset + mobileBottomOffset, 'an 8-Bit Twist by Eric Norris', {
       fontSize: '14px', color: '#94a3b8', fontStyle: 'bold', fontFamily: 'monospace', letterSpacing: 2,
     });
 
     if (roomUrl) {
-      const shareBaseY = centerY + 210 + mobileOffset + mobileBottomOffset;
-      const shareRowY  = centerY + 232 + mobileOffset + mobileBottomOffset;
+      const shareBaseY = centerY + 236 + mobileOffset + mobileBottomOffset;
+      const shareRowY  = centerY + 258 + mobileOffset + mobileBottomOffset;
 
       createCenteredText(centerX, shareBaseY, 'SHARE THIS LINK', {
         fontSize: '11px', color: '#64748b', fontStyle: 'bold', letterSpacing: 2,
@@ -192,8 +227,33 @@ export function createUiOverlaySystem(scene) {
     }
 
     // Desktop keyboard fallback
-    const keyHandler = () => startGame();
-    scene.input.keyboard.once('keydown', keyHandler);
+    const keyHandler = (event) => {
+      if (event?.code === 'Digit1') {
+        selectedBestOf = 1;
+        seriesText.setText(`SERIES: BEST OF ${selectedBestOf}`);
+        bestOfPillText.setText(`BO${selectedBestOf}`);
+        return;
+      }
+      if (event?.code === 'Digit3') {
+        selectedBestOf = 3;
+        seriesText.setText(`SERIES: BEST OF ${selectedBestOf}`);
+        bestOfPillText.setText(`BO${selectedBestOf}`);
+        return;
+      }
+      if (event?.code === 'Digit5') {
+        selectedBestOf = 5;
+        seriesText.setText(`SERIES: BEST OF ${selectedBestOf}`);
+        bestOfPillText.setText(`BO${selectedBestOf}`);
+        return;
+      }
+      if (event?.code === 'KeyB') {
+        cycleBestOf();
+        bestOfPillText.setText(`BO${selectedBestOf}`);
+        return;
+      }
+      startGame();
+    };
+    scene.input.keyboard.on('keydown', keyHandler);
     addCleanup(() => scene.input.keyboard.off('keydown', keyHandler));
   }
 
@@ -230,7 +290,7 @@ export function createUiOverlaySystem(scene) {
     _waitingText = null;
   }
 
-  function showGameOver({ winnerId, onRestart } = {}) {
+  function showGameOver({ winnerId, seriesScoreText, onRestart } = {}) {
     clearOverlay();
 
     const centerX = scene.scale.width / 2;
@@ -281,7 +341,10 @@ export function createUiOverlaySystem(scene) {
     createCenteredText(centerX, centerY + 72 + mobileWinOffset, `FINAL SCORE ${ribScore} - ${bitScore}`, {
       fontSize: '18px', color: '#facc15', fontStyle: 'bold', letterSpacing: 1.2,
     });
-    createCenteredText(centerX, centerY + 102 + mobileWinOffset, 'Broadcast concluded', {
+    createCenteredText(centerX, centerY + 102 + mobileWinOffset, seriesScoreText || 'Broadcast concluded', {
+      fontSize: '16px', color: '#93c5fd', fontStyle: 'bold',
+    });
+    createCenteredText(centerX, centerY + 128 + mobileWinOffset, 'Broadcast concluded', {
       fontSize: '18px', color: '#cbd5e1', fontStyle: 'bold',
     });
 

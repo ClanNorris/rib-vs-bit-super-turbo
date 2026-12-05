@@ -331,6 +331,34 @@ describe('GameRoom tick pipeline', () => {
       expect(over.winnerId).toBe('red');
       expect(blue.lastOfType('gameOver').winnerId).toBe('red');
     });
+
+    it('in best-of-3, a round win updates series and resets round instead of ending the match', () => {
+      const { room, red, blue } = liveRoom();
+      room.bestOf = 3;
+      room.winsToTakeSeries = 2;
+      room.matchWins = { red: 0, blue: 0 };
+      room._resetPads();
+
+      const p = room.players.red;
+      p.state = PLAYER_STATES.ALIVE;
+      p.score = WIN_SCORE - 1; // one capture from round win
+      const pad = room.pads.blue[0];
+      p.row = pad.row; p.col = pad.col;
+
+      room._checkScoring(Date.now());
+      expect(room.phase).toBe('scorePause');
+      expect(room.matchWins.red).toBe(1);
+      expect(red.lastOfType('seriesUpdate').wins.red).toBe(1);
+      expect(blue.lastOfType('gameOver')).toBeUndefined();
+
+      room._endScorePause(Date.now() + 1);
+      expect(room.phase).toBe('countdown');
+      expect(room.players.red.score).toBe(0);
+      expect(room.players.blue.score).toBe(0);
+      expect(room.pads.blue.every((x) => x.active)).toBe(true);
+      expect(room.pads.red.every((x) => x.active)).toBe(true);
+      expect(red.lastOfType('roundReset').fullReset).toBe(true);
+    });
   });
 
   // ── Fairness: tick-parity resolution (P7 / L-1) ──────────────────────────────

@@ -17,6 +17,7 @@ const RATE_BURST   = 30;                // per-socket token-bucket capacity
 const ROOM_ID_RE   = /^[a-z0-9]{1,12}$/i; // client mints 6-char lowercase alnum (generateRoomId)
 const MAX_QUEUE    = 8;                 // (mirrors GameRoom.queueInput's own cap; kept here for docs)
 const HEARTBEAT_MS = 30_000;
+const BEST_OF_OPTIONS = new Set([1, 3, 5, 7]);
 
 // ── Origin allowlist ───────────────────────────────────────────────────────
 // Browsers don't enforce same-origin on WebSockets, so the server is the only
@@ -43,6 +44,12 @@ function isAllowedOrigin(origin) {
 
 function isValidRoomId(roomId) {
   return typeof roomId === 'string' && ROOM_ID_RE.test(roomId);
+}
+
+function normalizeBestOf(value) {
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed)) return 1;
+  return BEST_OF_OPTIONS.has(parsed) ? parsed : 1;
 }
 
 // roomId (string) → GameRoom
@@ -147,14 +154,16 @@ function handleConnection(ws, req) {
   //    `prefer` is set by the client's auto-reconnect (network.js) so a
   //    returning player keeps their original color when that slot is free;
   //    it's only honored for an available slot, a fresh join omits it.
-  let roomId, prefer;
+  let roomId, prefer, bestOf;
   try {
     const url = new URL(req.url, `http://localhost:${PORT}`);
     roomId = url.searchParams.get('room');
     prefer = url.searchParams.get('prefer');
+    bestOf = normalizeBestOf(url.searchParams.get('bestOf'));
   } catch {
     roomId = null;
     prefer = null;
+    bestOf = 1;
   }
 
   // 3. Room-ID shape validation — rejects arbitrarily long / arbitrary-charset
@@ -188,6 +197,7 @@ function handleConnection(ws, req) {
       return;
     }
     room = new GameRoom(roomId, {
+      bestOf,
       // Called from _endGame() (the primary trigger — every match end),
       // handleRestart() (synchronously, before either client could possibly
       // have reconnected, so an in-flight rematch gets a fresh window), and

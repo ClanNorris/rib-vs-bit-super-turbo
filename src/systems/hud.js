@@ -12,6 +12,7 @@ export function createHudSystem(scene, options = {}) {
   let rightScoreText = null;
   let centerScoreText = null;
   let centerLabelText = null;
+  let seriesText = null;
   let leftNameText = null;
   let rightNameText = null;
   let arenaText = null;
@@ -28,6 +29,9 @@ export function createHudSystem(scene, options = {}) {
   let centerPanelHeight = 48;
   let centerPanelY = 0;
   let centerX = 0;
+  let currentBestOf = 1;
+  let currentWinsToTakeSeries = 1;
+  let currentSeriesWins = { red: 0, blue: 0 };
 
   function track(gameObject) {
     if (!gameObject) return gameObject;
@@ -177,6 +181,11 @@ export function createHudSystem(scene, options = {}) {
       color: '#facc15',
       letterSpacing: 1.1,
     });
+    seriesText = createLabel(centerX, centerPanelY + 21, 'SERIES BO1 0-0', {
+      fontSize: '9px',
+      color: '#93c5fd',
+      letterSpacing: 0.8,
+    });
 
     messageText = createLabel(centerX, centerPanelY - 10, '', {
       fontSize: '11px',
@@ -246,6 +255,7 @@ export function createHudSystem(scene, options = {}) {
       leftScoreText,
       rightScoreText,
       centerLabelText,
+      seriesText,
       messageText,
       centerScoreText,
     ].forEach((obj) => container.add(obj));
@@ -311,8 +321,19 @@ export function createHudSystem(scene, options = {}) {
       return;
     }
 
-    centerLabelText.setText(`FIRST TO ${winScore}`);
+    centerLabelText.setText(`ROUND: FIRST TO ${winScore}`);
     centerLabelText.setColor('#facc15');
+  }
+
+  function updateSeries({ bestOf = currentBestOf, wins = currentSeriesWins, winsToTakeSeries = currentWinsToTakeSeries } = {}) {
+    currentBestOf = bestOf;
+    currentWinsToTakeSeries = winsToTakeSeries;
+    currentSeriesWins = {
+      red: wins.red ?? currentSeriesWins.red ?? 0,
+      blue: wins.blue ?? currentSeriesWins.blue ?? 0,
+    };
+    if (!seriesText) return;
+    seriesText.setText(`SERIES BO${currentBestOf} ${currentSeriesWins.red}-${currentSeriesWins.blue}`);
   }
 
   function showMessage(text) {
@@ -429,6 +450,7 @@ export function createHudSystem(scene, options = {}) {
   return {
     create,
     updateScores,
+    updateSeries,
     showMessage,
     clearMessage,
     showDisconnectCountdown,

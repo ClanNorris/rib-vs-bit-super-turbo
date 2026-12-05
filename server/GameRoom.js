@@ -128,6 +128,9 @@ function buildWorldObjects(riverLanes, roadLanes) {
 class GameRoom {
   constructor(roomId, options = {}) {
     this.roomId = roomId;
+    this.bestOf = options.bestOf ?? 1;
+    this.winsToTakeSeries = Math.ceil(this.bestOf / 2);
+    this.matchWins = { red: 0, blue: 0 };
     // Arms the post-match "Continue?" grace/countdown window. Called from
     // _endGame() the instant every match ends (the primary trigger — gives
     // players ~20s to rematch before the room is torn down, regardless of
@@ -181,6 +184,7 @@ class GameRoom {
     // Live-phase timing
     this._goTime       = null;  // when GO fired (ms)
     this._scorePauseEnd = null; // when score pause ends (ms)
+    this._pendingSeriesRoundReset = false;
 
     // Reconnect-window state
     this._reconnectTimer         = null;  // forfeit setTimeout handle
@@ -523,6 +527,8 @@ class GameRoom {
 
   _initGame() {
     this._readyStates = { red: false, blue: false };
+    this.matchWins = { red: 0, blue: 0 };
+    this._pendingSeriesRoundReset = false;
     const plan = createMatchLanePlan();
     this.riverLanes = plan.riverLanes;
     this.roadLanes  = plan.roadLanes;
@@ -545,6 +551,7 @@ class GameRoom {
     this.broadcast({
       type: 'gameStart',
       lanePlan: { riverLanes: this.riverLanes, roadLanes: this.roadLanes },
+      series: this._serializeSeries(),
     });
 
     this._startCountdown();
@@ -937,7 +944,7 @@ class GameRoom {
     this.broadcast({ type: 'score', playerId, scores });
 
     if (this.players[playerId].score >= WIN_SCORE) {
-      this._endGame(playerId);
+      this._handleRoundWin(playerId, now);
       return;
     }
 
@@ -946,6 +953,18 @@ class GameRoom {
   }
 
   _endScorePause(now) {
+    if (this._pendingSeriesRoundReset) {
+      this._pendingSeriesRoundReset = false;
+      this._resetAfterRoundWin();
+      this.broadcast({
+        type: 'roundReset',
+        fullReset: true,
+        series: this._serializeSeries(),
+      });
+      this._startCountdown();
+      return;
+    }
+
     for (const player of [this.players.red, this.players.blue]) {
       this._resetPlayer(player);
       player.state = PLAYER_STATES.ALIVE;
@@ -955,10 +974,42 @@ class GameRoom {
     this._startCountdown();
   }
 
+  _handleRoundWin(playerId, now) {
+    this.matchWins[playerId] += 1;
+    const wins = { red: this.matchWins.red, blue: this.matchWins.blue };
+    this.broadcast({
+      type: 'seriesUpdate',
+      roundWinnerId: playerId,
+      wins,
+      bestOf: this.bestOf,
+      winsToTakeSeries: this.winsToTakeSeries,
+    });
+
+    if (this.matchWins[playerId] >= this.winsToTakeSeries) {
+      this._endGame(playerId);
+      return;
+    }
+
+    this.phase = 'scorePause';
+    this._scorePauseEnd = now + SCORE_PAUSE_MS;
+    this._pendingSeriesRoundReset = true;
+  }
+
+  _resetAfterRoundWin() {
+    this._resetPads();
+    this.flies = this._spawnFlies();
+    for (const player of [this.players.red, this.players.blue]) {
+      this._resetPlayer(player);
+      player.score = 0;
+      player.state = PLAYER_STATES.ALIVE;
+      player.speedBuffUntil = 0;
+    }
+  }
+
   _endGame(winnerId) {
     this._cancelReconnectTimers();
     this.phase = 'gameOver';
-    this.broadcast({ type: 'gameOver', winnerId });
+    this.broadcast({ type: 'gameOver', winnerId, series: this._serializeSeries() });
     this._stopTick();
     // Start the "Continue?" grace countdown the instant the match ends,
     // regardless of connection state — players get ~20s to rematch before
@@ -999,6 +1050,7 @@ class GameRoom {
       type:      'tick',
       tick:      this.tickCount,
       phase:     this.phase,
+      series: this._serializeSeries(),
       players: {
         red:  this._serializePlayer(this.players.red),
         blue: this._serializePlayer(this.players.blue),
@@ -1059,6 +1111,7 @@ class GameRoom {
       playerId: ws === this.clients.red ? 'red' : 'blue',
       lanePlan: { riverLanes: this.riverLanes, roadLanes: this.roadLanes },
       phase:    this.phase,
+      series: this._serializeSeries(),
       players: {
         red:  this._serializePlayer(this.players.red),
         blue: this._serializePlayer(this.players.blue),
@@ -1078,6 +1131,17 @@ class GameRoom {
     if (ws && ws.readyState === 1 /* OPEN */) {
       ws.send(JSON.stringify(msg));
     }
+  }
+
+  _serializeSeries() {
+    return {
+      bestOf: this.bestOf,
+      winsToTakeSeries: this.winsToTakeSeries,
+      wins: {
+        red: this.matchWins.red,
+        blue: this.matchWins.blue,
+      },
+    };
   }
 
   broadcast(msg) {

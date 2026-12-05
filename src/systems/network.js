@@ -10,11 +10,14 @@
  *   joined       { playerId, roomId }
  *   waiting      {}                             — waiting for 2nd player
  *   gameStart    { lanePlan }                   — lane plan to build the world
+ *                { series }                     — best-of + current series wins
  *   countdown    { value: 3|2|1|'GO' }
  *   tick         { tick, phase, players, platforms, vehicles, pads }
  *   score        { playerId, scores }
  *   playerDeath  { playerId, reason }
  *   gameOver     { winnerId }
+ *                { series }
+ *   seriesUpdate { roundWinnerId, wins, bestOf, winsToTakeSeries }
  *   tongueHit    { attackerId, targetId, pullCol, pullRow, hitCol, hitRow, attackerFacing }
  *   roundReset   {}
  *   playerReady  { playerId }                   — a player confirmed rematch ready
@@ -39,6 +42,7 @@ export function createNetworkSystem(options = {}) {
     onJoined,       // (playerId: string, roomId: string) => void
     onWaiting,      // () => void
     onGameStart,    // (lanePlan: { riverLanes, roadLanes }) => void
+    onSeriesUpdate, // ({ roundWinnerId, wins, bestOf, winsToTakeSeries }) => void
     onCountdown,    // (value: number | 'GO') => void
     onTick,         // (state: TickState) => void
     onScore,        // ({ playerId, scores }) => void
@@ -85,9 +89,10 @@ export function createNetworkSystem(options = {}) {
    * @param {string} serverUrl  e.g. 'wss://your-server.railway.app'
    * @param {string} room       room code from the URL query-string
    */
-  function _buildUrl(serverUrl, room, prefer) {
+  function _buildUrl(serverUrl, room, prefer, bestOf) {
     let url = `${serverUrl}?room=${encodeURIComponent(room)}`;
     if (prefer) url += `&prefer=${encodeURIComponent(prefer)}`;
+    if (bestOf) url += `&bestOf=${encodeURIComponent(bestOf)}`;
     return url;
   }
 
@@ -129,14 +134,14 @@ export function createNetworkSystem(options = {}) {
     };
   }
 
-  function connect(serverUrl, room, prefer = null) {
+  function connect(serverUrl, room, prefer = null, bestOf = null) {
     _serverUrl        = serverUrl;
     _roomId           = room;
     _intentionalClose = false;
     // `prefer` ('red'|'blue') is passed on a rematch reconnect so a returning
     // player keeps their previous color (server honors it only when that slot is
     // free). A fresh first join omits it. Auto-reconnect uses _playerId instead.
-    _open(_buildUrl(serverUrl, room, prefer));
+    _open(_buildUrl(serverUrl, room, prefer, bestOf));
   }
 
   function _startReconnect() {
@@ -172,7 +177,7 @@ export function createNetworkSystem(options = {}) {
     _reconnectAttempt += 1;
     onReconnecting?.(_reconnectAttempt);
     // Request the same color so the server hands back the vacated slot.
-    _open(_buildUrl(_serverUrl, _roomId, _playerId));
+    _open(_buildUrl(_serverUrl, _roomId, _playerId, null));
   }
 
   function _dispatch(msg) {
@@ -186,6 +191,7 @@ export function createNetworkSystem(options = {}) {
         break;
       case 'gameStart':
         onGameStart?.(msg.lanePlan);
+        if (msg.series) onSeriesUpdate?.({ ...msg.series, roundWinnerId: null });
         break;
       case 'countdown':
         onCountdown?.(msg.value);
@@ -200,7 +206,15 @@ export function createNetworkSystem(options = {}) {
         onPlayerDeath?.(msg.playerId, msg.reason);
         break;
       case 'gameOver':
-        onGameOver?.(msg.winnerId);
+        onGameOver?.(msg.winnerId, msg.series);
+        break;
+      case 'seriesUpdate':
+        onSeriesUpdate?.({
+          roundWinnerId: msg.roundWinnerId,
+          wins: msg.wins,
+          bestOf: msg.bestOf,
+          winsToTakeSeries: msg.winsToTakeSeries,
+        });
         break;
       case 'tongueFired':
         onTongueFired?.({ attackerId: msg.attackerId, facing: msg.facing });
@@ -209,7 +223,7 @@ export function createNetworkSystem(options = {}) {
         onTongueHit?.({ attackerId: msg.attackerId, targetId: msg.targetId, pullCol: msg.pullCol, pullRow: msg.pullRow, hitCol: msg.hitCol, hitRow: msg.hitRow, attackerFacing: msg.attackerFacing });
         break;
       case 'roundReset':
-        onRoundReset?.();
+        onRoundReset?.(msg);
         break;
       case 'opponentLeft':
         onOpponentLeft?.(msg.playerId);
@@ -299,12 +313,16 @@ export function generateRoomId() {
 /**
  * Returns the room ID to use for this session.
  * If `?room=` is already in the URL, that ID is kept (joining an existing room);
- * otherwise a new 6-character ID is generated. Either way the URL is normalized
- * via history.replaceState (no page reload) to end up as exactly `?room=<id>`.
+ * otherwise a new 6-character ID is generated. Also preserves/normalizes the
+ * optional `bestOf` query parameter.
  */
-export function resolveRoomId() {
-  const existing = new URLSearchParams(window.location.search).get('room');
+export function resolveRoomConfig() {
+  const params = new URLSearchParams(window.location.search);
+  const existing = params.get('room');
   const roomId = existing || generateRoomId();
+  const bestOfRaw = Number(params.get('bestOf'));
+  const allowed = new Set([1, 3, 5, 7]);
+  const bestOf = allowed.has(bestOfRaw) ? bestOfRaw : 1;
 
   // Rewrite the query string to hold `room` and nothing else, so inherited
   // tracking params (fbclid, utm_*, gclid, …) don't linger in the address bar
@@ -312,6 +330,7 @@ export function resolveRoomId() {
   const url = new URL(window.location.href);
   url.search = '';
   url.searchParams.set('room', roomId);
+  url.searchParams.set('bestOf', String(bestOf));
   history.replaceState(null, '', url.toString());
-  return roomId;
+  return { roomId, bestOf };
 }
